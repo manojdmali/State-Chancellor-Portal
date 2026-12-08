@@ -53,13 +53,15 @@ import { PaginationBar } from './PaginationBar';
 import { ApaarIdentityCard, CategorySeatCutoffStrip } from './InstitutionCrestAndApaar';
 import { InstituteDetailPage, UniversityDetailPage } from './InstituteDetailPages';
 import { DocumentPreviewItem, DocumentPreviewModal } from './DocumentPreviewModal';
-import { AdmitCardModal, ReceiptModal, RegistrationSlipModal } from './student/PrintableSlips';
+import { AdmitCardModal, MarksheetModal, ReceiptModal, RegistrationSlipModal } from './student/PrintableSlips';
+import { StudentAvatar } from './StudentAvatar';
 import {
   runAdmissionScrutinyDecision,
   runExamEligibilityDecision,
   runGrievanceTriageDecision,
 } from '../services/decisionsApi';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../utils/dateFormat';
+import { formatSessionShort } from '../data/annualLifecycleSeed';
 
 export type DetailRoute =
   | { type: 'student'; studentId: string; focusAppId?: string }
@@ -156,14 +158,13 @@ const DocumentThumbnail: React.FC<{
 
   if (doc.docType === 'Photograph') {
     return (
-      <div className="w-full h-32 rounded border border-[#CBD5E1] bg-gradient-to-b from-[#EEF4FA] to-[#DBEAFE] flex items-center justify-center relative overflow-hidden">
-        <svg viewBox="0 0 120 130" className="w-24 h-28" aria-hidden="true">
-          <circle cx="60" cy="46" r="22" fill="#0F294A" fillOpacity="0.88" />
-          <path d="M22 126 C24 94 40 78 60 78 C80 78 96 94 98 126 Z" fill="#1E3A5F" />
-          <text x="60" y="53" textAnchor="middle" fill="#FFFFFF" fontSize="17" fontWeight="700" fontFamily="sans-serif">
-            {getInitials(studentName)}
-          </text>
-        </svg>
+      <div className="w-full h-32 rounded border border-[#CBD5E1] bg-[#EEF4FA] flex items-center justify-center relative overflow-hidden">
+        <StudentAvatar
+          fallbackName={studentName}
+          size="xl"
+          shape="rounded"
+          className="!w-24 !h-28"
+        />
         <span className="absolute bottom-1.5 right-1.5 text-[9px] font-mono bg-[#0F294A]/90 text-white px-1.5 py-0.5 rounded">
           PHOTO
         </span>
@@ -463,24 +464,16 @@ const StudentProfileDetailPage: React.FC<{
               type="button"
               onClick={() => photoIdx >= 0 && setPreviewIdx(photoIdx)}
               disabled={photoIdx < 0}
-              title={photoIdx >= 0 ? 'Click to preview Passport Photograph' : 'No photograph uploaded'}
-              className="group relative w-28 h-32 rounded-lg border-2 border-[#0F294A] bg-gradient-to-b from-[#EEF4FA] to-[#DBEAFE] overflow-hidden shrink-0 cursor-pointer disabled:cursor-default focus:outline-none focus:ring-2 focus:ring-[#C2571A]"
+              title={photoIdx >= 0 ? 'Click to preview Passport Photograph' : 'Candidate Portrait'}
+              className="group relative w-28 h-32 rounded-lg border-2 border-[#0F294A] bg-[#EEF4FA] overflow-hidden shrink-0 cursor-pointer disabled:cursor-default focus:outline-none focus:ring-2 focus:ring-[#C2571A]"
             >
-              {photoIdx >= 0 && allDocuments[photoIdx].doc.previewBase64 ? (
-                <img
-                  src={`data:${allDocuments[photoIdx].doc.mimeType};base64,${allDocuments[photoIdx].doc.previewBase64}`}
-                  alt={`Passport photo of ${student.fullName}`}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <svg viewBox="0 0 120 135" className="w-full h-full" aria-label={student.fullName}>
-                  <circle cx="60" cy="48" r="22" fill="#0F294A" fillOpacity="0.9" />
-                  <path d="M22 132 C24 98 40 82 60 82 C80 82 96 98 98 132 Z" fill="#1E3A5F" />
-                  <text x="60" y="55" textAnchor="middle" fill="#FFFFFF" fontSize="18" fontWeight="700" fontFamily="sans-serif">
-                    {getInitials(student.fullName)}
-                  </text>
-                </svg>
-              )}
+              <StudentAvatar
+                student={student}
+                applications={studentApps}
+                size="passport"
+                shape="passport"
+                className="!w-full !h-full !border-0 !rounded-none"
+              />
               {photoIdx >= 0 && (
                 <div className="absolute inset-x-0 bottom-0 bg-[#0F294A]/90 group-hover:bg-[#C2571A] text-white text-[10px] font-semibold py-1 px-1.5 flex items-center justify-center gap-1 transition-colors">
                   <Eye className="w-3 h-3" />
@@ -493,6 +486,8 @@ const StudentProfileDetailPage: React.FC<{
               <div>
                 <div className="text-[11px] font-bold uppercase tracking-wider text-[#C2571A]">
                   Student Academic Dossier · {student.id}
+                  {student.currentSessionId ? ` · AY ${formatSessionShort(student.currentSessionId)}` : ''}
+                  {student.cohortType ? ` · ${student.cohortType}` : ''}
                 </div>
                 <h1 className="text-xl sm:text-2xl font-bold text-[#0F294A] tracking-tight mt-0.5">
                   {student.fullName}
@@ -501,6 +496,7 @@ const StudentProfileDetailPage: React.FC<{
                   Guardian / Father: <strong className="text-[#0F172A]">{student.fatherName}</strong> · {student.gender} ·{' '}
                   Category: <strong className="text-[#0F294A]">{student.category}</strong> · DOB:{' '}
                   <span className="font-mono">{formatDateDDMMYYYY(student.dob)}</span>
+                  {student.currentYearOrSemester ? ` · ${student.currentYearOrSemester}` : ''}
                 </p>
               </div>
 
@@ -2124,6 +2120,7 @@ const RegistrationDetailPage: React.FC<{
       {previewAdmitExam && (
         <AdmitCardModal
           examApp={previewAdmitExam}
+          student={student}
           university={uni}
           college={college}
           course={course}
@@ -2143,6 +2140,7 @@ const ExamDetailPage: React.FC<{
 }> = ({ examId, onNavigateDetail }) => {
   const { state, currentUser, updateExamApplication, saveExamDecisionReport, notify } = usePortal();
   const [showAdmitCard, setShowAdmitCard] = useState(false);
+  const [showMarksheet, setShowMarksheet] = useState(false);
 
   const exam = state.examApplications.find((e) => e.id === examId);
   const college = exam ? state.colleges.find((c) => c.id === exam.collegeId) : undefined;
@@ -2307,6 +2305,16 @@ const ExamDetailPage: React.FC<{
               >
                 <Printer className="w-3.5 h-3.5" />
                 <span>Admit Card</span>
+              </button>
+            )}
+            {exam.status === 'Result Published' && exam.publishedScore && (
+              <button
+                type="button"
+                onClick={() => setShowMarksheet(true)}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#15803D] rounded-md hover:bg-[#166534] cursor-pointer"
+              >
+                <Award className="w-3.5 h-3.5" />
+                <span>Official Marksheet</span>
               </button>
             )}
             <button
@@ -2596,10 +2604,22 @@ const ExamDetailPage: React.FC<{
       {showAdmitCard && (
         <AdmitCardModal
           examApp={exam}
+          student={student}
           university={uni}
           college={college}
           course={course}
           onClose={() => setShowAdmitCard(false)}
+        />
+      )}
+
+      {showMarksheet && (
+        <MarksheetModal
+          examApp={exam}
+          student={student}
+          university={uni}
+          college={college}
+          course={course}
+          onClose={() => setShowMarksheet(false)}
         />
       )}
     </div>

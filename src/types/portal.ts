@@ -247,6 +247,11 @@ export interface StudentProfile {
   stream: string;
   percentageMarks: number;
   subjectsStudied: string[];
+  photoUrl?: string;
+  admissionSessionId?: string;
+  currentSessionId?: string;
+  currentYearOrSemester?: string;
+  cohortType?: 'Fresh Intake' | 'Promoted Senior';
 }
 
 export interface UploadedDocument {
@@ -418,8 +423,15 @@ export interface PaymentTransaction {
   studentName: string;
   universityId: string;
   collegeId: string;
+  sessionId?: string;
+  feeVersion?: string;
   referenceId: string;
-  purpose: 'Application Fee' | 'Admission Fee' | 'Examination Fee' | 'Revaluation Fee';
+  purpose:
+    | 'Application Fee'
+    | 'Admission Fee'
+    | 'Examination Fee'
+    | 'Revaluation Fee'
+    | 'Annual Promotion / Tuition Fee';
   amount: number;
   method: 'UPI' | 'NetBanking' | 'Debit Card' | 'Challan';
   gatewayRef: string;
@@ -448,6 +460,7 @@ export interface ExamApplication {
   universityId: string;
   collegeId: string;
   courseId: string;
+  sessionId?: string;
   semester: string;
   examSession: string;
   subjects: string[];
@@ -471,6 +484,8 @@ export interface ExamApplication {
     reason: string;
     status: 'Pending' | 'Approved for Re-check' | 'Marks Updated' | 'No Change';
   };
+  promotedToSessionId?: string;
+  promotedAt?: string;
   remarks?: string;
   decisionReport?: ExamDecisionReport;
 }
@@ -482,11 +497,71 @@ export interface NoticeCircular {
   scope: 'State Department' | 'University' | 'College';
   universityId?: string;
   collegeId?: string;
-  category: 'Admission' | 'Merit List' | 'Examination' | 'Finance' | 'General';
+  sessionId?: string;
+  targetAudience?: 'All' | 'Students' | 'Colleges' | 'Exam Cell';
+  category: 'Admission' | 'Merit List' | 'Examination' | 'Finance' | 'Promotion' | 'General';
+  priority?: 'Urgent' | 'Important' | 'Standard';
+  dueDate?: string;
   publishedAt: string;
   publishedBy: string;
   summary: string;
   active: boolean;
+}
+
+export interface StudentProgressionRecord {
+  id: string;
+  studentId: string;
+  studentName: string;
+  registrationNumber: string;
+  universityId: string;
+  collegeId: string;
+  courseId: string;
+  fromSessionId: string;
+  toSessionId: string;
+  fromSemester: string;
+  toSemester: string;
+  qualifyingExamId: string;
+  sgpa: number;
+  resultStatus: 'Pass' | 'Promoted' | 'Re-appear';
+  status: 'Eligible' | 'Promoted' | 'Detained';
+  promotedAt?: string;
+  promotedBy?: string;
+  feeDemandAmount: number;
+  feeVersion?: string;
+  feePaymentId?: string;
+  feePaymentStatus: 'Pending' | 'Verified';
+}
+
+export interface AnnualSeatRevision {
+  id: string;
+  courseId: string;
+  collegeId: string;
+  universityId: string;
+  sessionId: string;
+  version: string;
+  categorySeats: CategorySeatMatrix;
+  totalSeats: number;
+  effectiveDate: string;
+  regulatoryRef: string;
+  revisedBy: string;
+  remarks: string;
+}
+
+export interface AnnualFeeSchedule {
+  id: string;
+  courseId: string;
+  universityId: string;
+  sessionId: string;
+  version: string;
+  applicationFee: number;
+  tuitionFee: number;
+  admissionFee: number;
+  examFee: number;
+  developmentFee: number;
+  totalAnnualFee: number;
+  effectiveDate: string;
+  updatedBy: string;
+  changeNote: string;
 }
 
 export interface GrievanceComment {
@@ -591,6 +666,9 @@ export interface PortalState {
   grievances: GrievanceTicket[];
   notifications: PortalNotification[];
   masterChangeRequests: MasterChangeRequest[];
+  progressions: StudentProgressionRecord[];
+  seatRevisions: AnnualSeatRevision[];
+  feeSchedules: AnnualFeeSchedule[];
   auditLogs: AuditLogEntry[];
 }
 

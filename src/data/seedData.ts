@@ -15,6 +15,7 @@ import {
   StudentProfile,
   StudentRegistration,
 } from '../types/portal';
+import { enrichSeedWithAnnualLifecycle } from './annualLifecycleSeed';
 
 export function buildDefaultAdmissionSteps(prefix: string, mode: 'cap' | 'school' | 'skill' = 'cap'): AdmissionStepConfig[] {
   if (mode === 'school') {
@@ -1267,7 +1268,7 @@ const EXTRA_NOTICES: NoticeCircular[] = [
   },
 ];
 
-export const SEED_PORTAL_STATE: PortalState = {
+const BASE_SEED_PORTAL_STATE: PortalState = {
   universities: [
     {
       id: 'UNI-001',
@@ -3039,4 +3040,9 @@ export const SEED_PORTAL_STATE: PortalState = {
       reviewRemarks: 'Verified against state gazette order; classification updated in master directory.',
     },
   ],
+  progressions: [],
+  seatRevisions: [],
+  feeSchedules: [],
 };
+
+export const SEED_PORTAL_STATE: PortalState = enrichSeedWithAnnualLifecycle(BASE_SEED_PORTAL_STATE);

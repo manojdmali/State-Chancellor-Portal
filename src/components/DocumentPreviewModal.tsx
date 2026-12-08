@@ -9,15 +9,18 @@ import {
   Download,
   ShieldCheck,
   FileText,
-  Award,
   User,
   PenTool,
   AlertTriangle,
+  Printer,
 } from 'lucide-react';
 import { ModalDialog } from './ModalDialog';
 import { StatusText } from './StatusText';
+import { StudentAvatar } from './StudentAvatar';
+import { InstitutionLogo } from './InstitutionCrestAndApaar';
 import { AdmissionApplication, StudentProfile, UploadedDocument } from '../types/portal';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../utils/dateFormat';
+import { formatSessionShort } from '../data/annualLifecycleSeed';
 
 const QUICK_REJECT_REASONS = [
   'Blurry or low-resolution scan — please upload a sharp copy.',
@@ -43,15 +46,6 @@ interface DocumentPreviewModalProps {
   onClose: () => void;
 }
 
-function getInitials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0]?.toUpperCase() ?? '')
-    .join('');
-}
-
 export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
   items,
   initialIndex,
@@ -62,7 +56,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
   onClose,
 }) => {
   const [index, setIndex] = useState(Math.max(0, Math.min(initialIndex, Math.max(0, items.length - 1))));
-  const [zoom, setZoom] = useState<100 | 120 | 140>(100);
+  const [zoom, setZoom] = useState<80 | 100 | 120 | 140>(100);
   const [showRejectBox, setShowRejectBox] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
 
@@ -168,44 +162,63 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
       );
     }
 
-    // Visual Passport Photograph Preview
+    const stampStyle =
+      doc.verified === 'Verified'
+        ? 'border-[#15803D] text-[#15803D] bg-[#F0FDF4]'
+        : doc.verified === 'Rejected'
+          ? 'border-[#B91C1C] text-[#B91C1C] bg-[#FEF2F2]'
+          : 'border-[#B45309] text-[#B45309] bg-[#FFFBEB]';
+    const stampLabel =
+      doc.verified === 'Verified'
+        ? 'SCRUTINY VERIFIED'
+        : doc.verified === 'Rejected'
+          ? 'REJECTED — RE-UPLOAD'
+          : 'PENDING VERIFICATION';
+
+    // Visual Passport Photograph Preview (Uses Realistic Candidate Portrait)
     if (doc.docType === 'Photograph') {
       return (
         <div
-          className="mx-auto rounded-lg border border-[#CBD5E1] bg-white p-5 shadow-xs transition-all"
-          style={{ maxWidth: zoom === 100 ? '360px' : zoom === 120 ? '420px' : '480px' }}
+          className="mx-auto rounded-md border-2 border-[#0F294A] bg-[#FFFEFA] p-5 sm:p-6 shadow-xs transition-all space-y-4"
+          style={{ maxWidth: zoom === 80 ? '360px' : zoom === 100 ? '440px' : zoom === 120 ? '520px' : '600px' }}
         >
-          <div className="text-center border-b border-[#E2E8F0] pb-2.5 mb-4">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-[#C2571A]">
-              Candidate Identity Photograph
+          <div className="flex items-start justify-between gap-3 border-b-2 border-[#0F294A]/20 pb-3">
+            <div className="flex items-center gap-2.5">
+              <InstitutionLogo code="SCP" color="#0F294A" kind="university" size="sm" />
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[#C2571A]">
+                  Candidate Identity Photograph
+                </div>
+                <div className="text-xs font-mono font-semibold text-[#0F294A]">
+                  {studentId} · {current.applicationId}
+                </div>
+              </div>
             </div>
-            <div className="text-xs font-mono text-[#475569] mt-0.5">{studentId} · {current.applicationId}</div>
-          </div>
-          <div className="w-44 h-52 mx-auto rounded-md border-2 border-[#0F294A] bg-gradient-to-b from-[#EEF4FA] to-[#DBEAFE] flex flex-col items-center justify-center relative overflow-hidden">
-            <svg viewBox="0 0 160 190" className="w-full h-full" aria-label={`Passport portrait of ${studentName}`}>
-              <rect width="160" height="190" fill="#E8F0FA" />
-              <circle cx="80" cy="68" r="32" fill="#0F294A" fillOpacity="0.88" />
-              <path d="M26 178 C28 134 52 114 80 114 C108 114 132 134 134 178 Z" fill="#1E3A5F" />
-              <text
-                x="80"
-                y="76"
-                textAnchor="middle"
-                fill="#FFFFFF"
-                fontSize="24"
-                fontWeight="700"
-                fontFamily="sans-serif"
-              >
-                {getInitials(studentName)}
-              </text>
-            </svg>
-            <div className="absolute bottom-0 inset-x-0 bg-[#0F294A]/90 text-white text-[10px] font-mono text-center py-1">
-              {formatDateDDMMYYYY(doc.uploadedAt)} · {doc.sizeKb} KB
+            <div className={`px-2 py-1 rounded border border-dashed text-[9px] font-extrabold uppercase tracking-wider ${stampStyle}`}>
+              {stampLabel}
             </div>
           </div>
-          <div className="mt-4 text-center space-y-0.5">
-            <div className="text-sm font-bold text-[#0F294A]">{studentName}</div>
-            <div className="text-[11px] font-mono text-[#475569]">
-              ABC: {student?.abcId ?? 'Linked'} · {category}
+
+          <div className="flex flex-col items-center">
+            <div className="p-2 bg-white border-2 border-[#0F294A] rounded-md shadow-xs">
+              <StudentAvatar
+                student={student}
+                name={studentName}
+                studentId={studentId}
+                photoUrl={doc.previewBase64 ? `data:${doc.mimeType};base64,${doc.previewBase64}` : undefined}
+                size="passport"
+                shape="rounded"
+                className="!w-44 !h-52"
+              />
+            </div>
+            <div className="mt-3 text-center space-y-0.5">
+              <div className="text-sm font-bold text-[#0F294A]">{studentName}</div>
+              <div className="text-[11px] font-mono text-[#475569] tabular-nums">
+                APAAR: {student?.apaarId ?? 'Verified'} · ABC: {student?.abcId ?? 'Linked'}
+              </div>
+              <div className="text-[10px] font-mono text-[#64748B]">
+                Category: {category} · Uploaded {formatDateDDMMYYYY(doc.uploadedAt)} · {doc.sizeKb} KB
+              </div>
             </div>
           </div>
         </div>
@@ -258,38 +271,57 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
       const totalMax = subjectRows.length * 100;
       return (
         <div
-          className="mx-auto rounded-lg border-2 border-[#0F294A]/80 bg-[#FFFDF9] p-5 sm:p-6 shadow-xs space-y-4 transition-all"
-          style={{ maxWidth: zoom === 100 ? '560px' : zoom === 120 ? '640px' : '100%' }}
+          className="mx-auto rounded-md border-2 border-[#0F294A] bg-[#FFFDF9] p-5 sm:p-6 shadow-xs space-y-4 transition-all"
+          style={{ maxWidth: zoom === 80 ? '500px' : zoom === 100 ? '600px' : zoom === 120 ? '700px' : '100%' }}
         >
-          <div className="text-center border-b-2 border-[#0F294A]/20 pb-3">
-            <div className="text-[10px] font-bold uppercase tracking-widest text-[#C2571A]">
-              {board} · Digital Academic Statement
+          <div className="flex items-start justify-between gap-3 border-b-2 border-[#0F294A]/25 pb-3">
+            <div className="flex items-center gap-3">
+              <InstitutionLogo code="BRD" color="#0F294A" kind="school" size="md" />
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-widest text-[#C2571A]">
+                  {board} · Digital Academic Statement
+                </div>
+                <div className="text-base font-bold text-[#0F294A] mt-0.5">
+                  {is12th ? 'Senior Secondary (Class XII) Marks Statement' : 'Secondary School (Class X) Marks Statement'}
+                </div>
+                <div className="text-[11px] font-mono text-[#475569] mt-0.5">
+                  Roll Ref: {studentId.replace('STU-', 'BRD-')} · Passing Year: {student?.passingYear ?? 2026}
+                </div>
+              </div>
             </div>
-            <div className="text-base font-bold text-[#0F294A] mt-0.5">
-              {is12th ? 'Senior Secondary (Class XII) Marks Statement' : 'Secondary School (Class X) Marks Statement'}
-            </div>
-            <div className="text-[11px] font-mono text-[#475569] mt-0.5">
-              Roll Ref: {studentId.replace('STU-', 'BRD-')} · Passing Year: {student?.passingYear ?? 2026}
+            <div className={`px-2.5 py-1 rounded border-2 border-dashed text-[9px] font-extrabold uppercase tracking-wider shrink-0 ${stampStyle}`}>
+              {stampLabel}
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 text-[11px] bg-white border border-[#E2E8F0] rounded p-3">
-            <div>
-              <span className="text-[#64748B]">Candidate: </span>
-              <strong className="text-[#0F172A]">{studentName}</strong>
+          <div className="flex flex-col sm:flex-row gap-3 text-[11px] bg-white border border-[#CBD5E1] rounded p-3">
+            <div className="flex-1 grid grid-cols-2 gap-2">
+              <div>
+                <span className="text-[#64748B]">Candidate: </span>
+                <strong className="text-[#0F172A]">{studentName}</strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Father / Guardian: </span>
+                <strong className="text-[#0F172A]">{fatherName}</strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">APAAR ID: </span>
+                <strong className="font-mono text-[#0F294A]">{student?.apaarId ?? 'Linked'}</strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">ABC ID: </span>
+                <strong className="font-mono text-[#0F766E]">{student?.abcId ?? 'Linked'}</strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Stream: </span>
+                <strong className="text-[#0F172A]">{application?.stream ?? student?.stream ?? 'Science'}</strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Category: </span>
+                <strong className="text-[#0F172A]">{category}</strong>
+              </div>
             </div>
-            <div>
-              <span className="text-[#64748B]">Father / Guardian: </span>
-              <strong className="text-[#0F172A]">{fatherName}</strong>
-            </div>
-            <div>
-              <span className="text-[#64748B]">Stream: </span>
-              <strong className="text-[#0F172A]">{application?.stream ?? student?.stream ?? 'Science'}</strong>
-            </div>
-            <div>
-              <span className="text-[#64748B]">Category: </span>
-              <strong className="text-[#0F172A]">{category}</strong>
-            </div>
+            <StudentAvatar student={student} name={studentName} studentId={studentId} size="lg" shape="rounded" />
           </div>
 
           <table className="w-full text-left border-collapse text-[11px] bg-white border border-[#CBD5E1]">
@@ -341,26 +373,35 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     // Category Certificate / Migration Certificate Visual Sheet
     return (
       <div
-        className="mx-auto rounded-lg border-2 border-[#0F294A]/70 bg-[#FFFEFA] p-6 shadow-xs space-y-4 transition-all"
-        style={{ maxWidth: zoom === 100 ? '540px' : zoom === 120 ? '620px' : '100%' }}
+        className="mx-auto rounded-md border-2 border-[#0F294A] bg-[#FFFEFA] p-6 shadow-xs space-y-4 transition-all"
+        style={{ maxWidth: zoom === 80 ? '480px' : zoom === 100 ? '580px' : zoom === 120 ? '680px' : '100%' }}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] pb-3">
-          <div>
-            <div className="text-[10px] font-bold uppercase tracking-widest text-[#C2571A]">
-              Government / Issuing Authority Certificate
+        <div className="flex items-start justify-between gap-3 border-b-2 border-[#0F294A]/20 pb-3">
+          <div className="flex items-center gap-3">
+            <InstitutionLogo code="GOV" color="#0F294A" kind="university" size="md" />
+            <div>
+              <div className="text-[10px] font-bold uppercase tracking-widest text-[#C2571A]">
+                Government / Issuing Authority Certificate
+              </div>
+              <h4 className="text-base font-bold text-[#0F294A] mt-0.5">{doc.docType}</h4>
             </div>
-            <h4 className="text-base font-bold text-[#0F294A] mt-0.5">{doc.docType}</h4>
           </div>
-          <Award className="w-7 h-7 text-[#0F294A] shrink-0" />
+          <div className={`px-2.5 py-1 rounded border-2 border-dashed text-[9px] font-extrabold uppercase tracking-wider shrink-0 ${stampStyle}`}>
+            {stampLabel}
+          </div>
         </div>
-        <p className="text-xs text-[#334155] leading-relaxed">
-          This certifies that <strong>{studentName}</strong> (Son/Daughter of <strong>{fatherName}</strong>, Student
-          ID <span className="font-mono font-semibold">{studentId}</span>, Resident of{' '}
-          <strong>{student?.district ?? 'State Capital'}</strong>) holds a valid{' '}
-          <strong>{doc.docType}</strong>
-          {doc.docType === 'Category Certificate' ? ` under the ${category} reservation category` : ` issued by ${board}`}
-          , submitted for Higher Education Admission Session 2026–27.
-        </p>
+        <div className="flex flex-col sm:flex-row gap-4 items-start">
+          <p className="flex-1 text-xs text-[#334155] leading-relaxed">
+            This certifies that <strong>{studentName}</strong> (Son/Daughter of <strong>{fatherName}</strong>, Student
+            ID <span className="font-mono font-semibold">{studentId}</span>, APAAR{' '}
+            <span className="font-mono font-semibold">{student?.apaarId ?? 'Verified'}</span>, Resident of{' '}
+            <strong>{student?.district ?? 'State Capital'}</strong>) holds a valid{' '}
+            <strong>{doc.docType}</strong>
+            {doc.docType === 'Category Certificate' ? ` under the ${category} reservation category` : ` issued by ${board}`}
+            , submitted for Academic Session {formatSessionShort(application?.sessionId)}.
+          </p>
+          <StudentAvatar student={student} name={studentName} studentId={studentId} size="lg" shape="rounded" />
+        </div>
         <div className="grid grid-cols-2 gap-3 text-[11px] bg-[#F8FAFC] border border-[#E2E8F0] rounded p-3 font-mono">
           <div>Document File: {doc.fileName}</div>
           <div>Uploaded Date: {formatDateDDMMYYYY(doc.uploadedAt)}</div>
@@ -380,6 +421,14 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
       closeLabel="Close Preview"
       footerActions={
         <>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#C2571A] rounded-md hover:bg-[#9E4312] cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Print / PDF</span>
+          </button>
           <button
             type="button"
             onClick={handleDownload}
@@ -435,8 +484,8 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setZoom((z) => (z === 140 ? 120 : 100))}
-              disabled={zoom === 100}
+              onClick={() => setZoom((z) => (z === 140 ? 120 : z === 120 ? 100 : 80))}
+              disabled={zoom === 80}
               aria-label="Zoom out"
               className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded border border-[#CBD5E1] bg-white text-[#0F294A] hover:bg-[#EEF4FA] disabled:opacity-40 cursor-pointer"
             >
@@ -447,7 +496,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
             </span>
             <button
               type="button"
-              onClick={() => setZoom((z) => (z === 100 ? 120 : 140))}
+              onClick={() => setZoom((z) => (z === 80 ? 100 : z === 100 ? 120 : 140))}
               disabled={zoom === 140}
               aria-label="Zoom in"
               className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded border border-[#CBD5E1] bg-white text-[#0F294A] hover:bg-[#EEF4FA] disabled:opacity-40 cursor-pointer"

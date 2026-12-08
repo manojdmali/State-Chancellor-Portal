@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { BadgeCheck, Printer, Search, Eye } from 'lucide-react';
 import { usePortal } from '../../context/PortalContext';
 import { StatusText } from '../StatusText';
@@ -7,13 +7,22 @@ import { RegistrationSlipModal } from '../student/PrintableSlips';
 import { DetailRoute } from '../InnerDetailPages';
 import { StudentRegistration } from '../../types/portal';
 import { formatDateDDMMYYYY } from '../../utils/dateFormat';
+import { StudentAvatar } from '../StudentAvatar';
+import { ACADEMIC_YEAR_OPTIONS, formatSessionShort } from '../../data/annualLifecycleSeed';
 
 interface RegistrarApprovalViewProps {
   onOpenDetail?: (route: DetailRoute) => void;
 }
 
 export const RegistrarApprovalView: React.FC<RegistrarApprovalViewProps> = ({ onOpenDetail }) => {
-  const { state, currentUser, approveAndGenerateRegistration, bulkApproveRegistrations } = usePortal();
+  const {
+    state,
+    currentUser,
+    approveAndGenerateRegistration,
+    bulkApproveRegistrations,
+    selectedSessionId,
+    setSelectedSessionId,
+  } = usePortal();
   const [previewReg, setPreviewReg] = useState<StudentRegistration | null>(null);
   const [pendingSearch, setPendingSearch] = useState('');
   const [pendingPage, setPendingPage] = useState(1);
@@ -24,15 +33,24 @@ export const RegistrarApprovalView: React.FC<RegistrarApprovalViewProps> = ({ on
   const [regPage, setRegPage] = useState(1);
   const [regPageSize, setRegPageSize] = useState(8);
 
+  useEffect(() => {
+    setSelectedPendingIds(new Set());
+    setPendingPage(1);
+    setRegPage(1);
+  }, [selectedSessionId]);
+
+  const studentById = useMemo(() => new Map(state.students.map((s) => [s.id, s])), [state.students]);
+
   const pendingConfirmations = useMemo(() => {
     const q = pendingSearch.trim().toLowerCase();
     return state.applications.filter((a) => {
       if (a.status !== 'admission_confirmed') return false;
+      if (selectedSessionId !== 'ALL' && a.sessionId !== selectedSessionId) return false;
       if (currentUser?.universityId && a.allottedUniversityId !== currentUser.universityId) return false;
       if (!q) return true;
       return a.id.toLowerCase().includes(q) || a.studentName.toLowerCase().includes(q);
     });
-  }, [state.applications, currentUser, pendingSearch]);
+  }, [state.applications, currentUser, selectedSessionId, pendingSearch]);
 
   const safePendingPage = Math.min(pendingPage, Math.max(1, Math.ceil(pendingConfirmations.length / pendingPageSize)));
   const pagedPending = useMemo(
@@ -43,6 +61,7 @@ export const RegistrarApprovalView: React.FC<RegistrarApprovalViewProps> = ({ on
   const issuedRegistrations = useMemo(() => {
     const q = regSearch.trim().toLowerCase();
     return state.registrations.filter((r) => {
+      if (selectedSessionId !== 'ALL' && r.sessionId !== selectedSessionId) return false;
       if (currentUser?.universityId && r.universityId !== currentUser.universityId) return false;
       if (!q) return true;
       return (
@@ -51,7 +70,7 @@ export const RegistrarApprovalView: React.FC<RegistrarApprovalViewProps> = ({ on
         r.applicationId.toLowerCase().includes(q)
       );
     });
-  }, [state.registrations, currentUser, regSearch]);
+  }, [state.registrations, currentUser, selectedSessionId, regSearch]);
 
   const safeRegPage = Math.min(regPage, Math.max(1, Math.ceil(issuedRegistrations.length / regPageSize)));
   const pagedRegistrations = useMemo(
@@ -61,11 +80,25 @@ export const RegistrarApprovalView: React.FC<RegistrarApprovalViewProps> = ({ on
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-[#0F294A]">Registrar Sign-Off & University Registration Desk</h2>
-        <p className="text-xs text-[#475569] mt-0.5">
-          Verify confirmed admissions, issue collision-free University Enrolment Numbers (SRS TC-008 & TC-009), and authorize official slips.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-[#0F294A]">Registrar Sign-Off & University Registration Desk</h2>
+          <p className="text-xs text-[#475569] mt-0.5">
+            Verify confirmed admissions, issue collision-free University Enrolment Numbers (SRS TC-008 & TC-009), and authorize official slips.
+          </p>
+        </div>
+        <select
+          value={selectedSessionId}
+          onChange={(e) => setSelectedSessionId(e.target.value)}
+          aria-label="Filter registrations by Academic Year"
+          className="rounded-md border border-[#CBD5E1] bg-[#EEF4FA] px-3 py-2 text-xs font-mono font-semibold text-[#0F294A]"
+        >
+          {ACADEMIC_YEAR_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id}>
+              AY {opt.label}
+            </option>
+          ))}
+        </select>
       </div>
 
       {/* Pending Sign-off Queue */}
@@ -170,16 +203,23 @@ export const RegistrarApprovalView: React.FC<RegistrarApprovalViewProps> = ({ on
                       </div>
                     </td>
                     <td className="py-3.5 px-4">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onOpenDetail?.({ type: 'student', studentId: app.studentId, focusAppId: app.id })
-                        }
-                        className="font-semibold text-[13px] text-[#0F172A] hover:text-[#C2571A] hover:underline cursor-pointer text-left"
-                      >
-                        {app.studentName}
-                      </button>
-                      <div className="text-[11px] text-[#64748B] mt-0.5">{app.category} · {app.stream}</div>
+                      <div className="flex items-center gap-2.5">
+                        <StudentAvatar student={studentById.get(app.studentId)} fallbackName={app.studentName} size="xs" />
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenDetail?.({ type: 'student', studentId: app.studentId, focusAppId: app.id })
+                            }
+                            className="font-semibold text-[13px] text-[#0F172A] hover:text-[#C2571A] hover:underline cursor-pointer text-left"
+                          >
+                            {app.studentName}
+                          </button>
+                          <div className="text-[11px] text-[#64748B] mt-0.5">
+                            {app.category} · {app.stream} · AY {formatSessionShort(app.sessionId)}
+                          </div>
+                        </div>
+                      </div>
                     </td>
                     <td className="py-3.5 px-4 text-xs">
                       {crs ? (
@@ -293,13 +333,16 @@ export const RegistrarApprovalView: React.FC<RegistrarApprovalViewProps> = ({ on
                       </button>
                     </td>
                     <td className="py-3 px-4 font-semibold text-[#0F172A]">
-                      <button
-                        type="button"
-                        onClick={() => onOpenDetail?.({ type: 'student', studentId: reg.studentId })}
-                        className="hover:text-[#C2571A] hover:underline cursor-pointer text-left"
-                      >
-                        {reg.studentName}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <StudentAvatar student={studentById.get(reg.studentId)} fallbackName={reg.studentName} size="xs" />
+                        <button
+                          type="button"
+                          onClick={() => onOpenDetail?.({ type: 'student', studentId: reg.studentId })}
+                          className="hover:text-[#C2571A] hover:underline cursor-pointer text-left"
+                        >
+                          {reg.studentName}
+                        </button>
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-[#334155]">
                       {crs ? (

@@ -18,6 +18,8 @@ import {
   PauseCircle,
   CheckSquare,
   Calendar,
+  ArrowUpRight,
+  GraduationCap,
 } from 'lucide-react';
 import { usePortal } from '../../context/PortalContext';
 import { runExamEligibilityDecision } from '../../services/decisionsApi';
@@ -30,10 +32,17 @@ import {
 } from '../StatusText';
 import { PaginationBar } from '../PaginationBar';
 import { KeyDetailHighlights } from '../KeyDetailHighlights';
-import { AdmitCardModal } from '../student/PrintableSlips';
+import { AdmitCardModal, MarksheetModal } from '../student/PrintableSlips';
 import { DetailRoute } from '../InnerDetailPages';
 import { ExamApplication } from '../../types/portal';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../../utils/dateFormat';
+import { StudentAvatar } from '../StudentAvatar';
+import {
+  ACADEMIC_YEAR_OPTIONS,
+  formatSessionShort,
+  getNextSemesterLabel,
+  getNextSessionId,
+} from '../../data/annualLifecycleSeed';
 
 interface ExamControllerViewProps {
   onOpenDetail?: (route: DetailRoute) => void;
@@ -42,7 +51,23 @@ interface ExamControllerViewProps {
 const DEFAULT_EXAM_DATES = '14-12-2026 to 22-12-2026';
 
 export const ExamControllerView: React.FC<ExamControllerViewProps> = ({ onOpenDetail }) => {
-  const { state, currentUser, updateExamApplication, bulkIssueAdmitCards, saveExamDecisionReport, notify } = usePortal();
+  const {
+    state,
+    currentUser,
+    updateExamApplication,
+    bulkIssueAdmitCards,
+    saveExamDecisionReport,
+    promoteStudent,
+    bulkPromoteStudents,
+    selectedSessionId,
+    setSelectedSessionId,
+    getCourseFeeForSession,
+    notify,
+  } = usePortal();
+
+  const [activeTab, setActiveTab] = useState<'exams' | 'promotions'>('exams');
+  const [selectedPromoteIds, setSelectedPromoteIds] = useState<Set<string>>(new Set());
+  const [previewMarksheet, setPreviewMarksheet] = useState<ExamApplication | null>(null);
 
   const [drawerExamId, setDrawerExamId] = useState<string | null>(null);
   const [selectedBulkIds, setSelectedBulkIds] = useState<Set<string>>(new Set());
@@ -62,14 +87,46 @@ export const ExamControllerView: React.FC<ExamControllerViewProps> = ({ onOpenDe
   const [apiError, setApiError] = useState<string | null>(null);
   const [previewAdmit, setPreviewAdmit] = useState<ExamApplication | null>(null);
 
-  // Strict Multi-Tenant Scope Enforcement (both university & college)
+  useEffect(() => {
+    setDrawerExamId(null);
+    setSelectedBulkIds(new Set());
+    setSelectedPromoteIds(new Set());
+    setPage(1);
+  }, [selectedSessionId]);
+
+  // Strict Multi-Tenant + Academic Year Scope Enforcement (both university & college)
   const scopedExams = useMemo(() => {
     return state.examApplications.filter((e) => {
+      if (selectedSessionId !== 'ALL' && (e.sessionId ?? 'SES-2026-27') !== selectedSessionId) return false;
       if (currentUser?.collegeId && e.collegeId !== currentUser.collegeId) return false;
       if (currentUser?.universityId && e.universityId !== currentUser.universityId) return false;
       return true;
     });
-  }, [state.examApplications, currentUser]);
+  }, [state.examApplications, currentUser, selectedSessionId]);
+
+  const promotableExams = useMemo(() => {
+    return scopedExams.filter(
+      (e) =>
+        e.status === 'Result Published' &&
+        e.publishedScore?.resultStatus === 'Pass' &&
+        !e.promotedToSessionId
+    );
+  }, [scopedExams]);
+
+  const scopedProgressions = useMemo(() => {
+    return (state.progressions ?? []).filter((p) => {
+      if (
+        selectedSessionId !== 'ALL' &&
+        p.fromSessionId !== selectedSessionId &&
+        p.toSessionId !== selectedSessionId
+      ) {
+        return false;
+      }
+      if (currentUser?.collegeId && p.collegeId !== currentUser.collegeId) return false;
+      if (currentUser?.universityId && p.universityId !== currentUser.universityId) return false;
+      return true;
+    });
+  }, [state.progressions, currentUser, selectedSessionId]);
 
   const courseById = useMemo(() => new Map(state.courses.map((c) => [c.id, c])), [state.courses]);
   const collegeById = useMemo(() => new Map(state.colleges.map((c) => [c.id, c])), [state.colleges]);
@@ -138,16 +195,16 @@ export const ExamControllerView: React.FC<ExamControllerViewProps> = ({ onOpenDe
     setApiError(null);
   }, [drawerExam?.id, collegeById]);
 
-  // Escape closes drawer (when Admit Card modal isn't open)
+  // Escape closes drawer (when Admit Card / Marksheet modal isn't open)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !previewAdmit && drawerExamId) {
+      if (e.key === 'Escape' && !previewAdmit && !previewMarksheet && drawerExamId) {
         setDrawerExamId(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [drawerExamId, previewAdmit]);
+  }, [drawerExamId, previewAdmit, previewMarksheet]);
 
   const eligibleOnPage = pagedExams.filter((e) => !e.admitCardNumber && e.feeStatus === 'Verified');
   const allEligibleSelected =
@@ -288,17 +345,57 @@ export const ExamControllerView: React.FC<ExamControllerViewProps> = ({ onOpenDe
 
   return (
     <div className="space-y-6">
-      {/* Header */}
+      {/* Header & Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold text-[#0F294A]">
-            Controller of Examinations — Forms, Admit Cards & Revaluation
+            Controller of Examinations — Forms, Admit Cards, Results & Promotions
           </h2>
           <p className="text-xs text-[#475569] mt-0.5">
-            Validate attendance, verify exam fees, issue admit cards, publish results & process revaluation requests
+            Validate attendance, issue admit cards, publish results, process revaluations, and promote passed students across academic years
           </p>
         </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={selectedSessionId}
+            onChange={(e) => setSelectedSessionId(e.target.value)}
+            aria-label="Filter examinations by Academic Year"
+            className="rounded-md border border-[#CBD5E1] bg-[#EEF4FA] px-3 py-2 text-xs font-mono font-semibold text-[#0F294A]"
+          >
+            {ACADEMIC_YEAR_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                AY {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex items-center gap-1 p-1 rounded-md bg-[#EEF2F6]">
+            <button
+              type="button"
+              onClick={() => setActiveTab('exams')}
+              className={`min-h-[34px] px-3 py-1 text-xs font-semibold rounded cursor-pointer whitespace-nowrap ${
+                activeTab === 'exams' ? 'bg-white text-[#0F294A] shadow-xs' : 'text-[#475569]'
+              }`}
+            >
+              Exam Forms ({scopedExams.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('promotions')}
+              className={`min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded cursor-pointer whitespace-nowrap ${
+                activeTab === 'promotions' ? 'bg-white text-[#0F294A] shadow-xs' : 'text-[#475569]'
+              }`}
+            >
+              <GraduationCap className="w-3.5 h-3.5 text-[#15803D]" />
+              <span>Progression & Promotion ({promotableExams.length})</span>
+            </button>
+          </div>
+        </div>
       </div>
+
+      {activeTab === 'exams' && (
+        <>
 
       {/* Clickable KPI Filter Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -507,8 +604,15 @@ export const ExamControllerView: React.FC<ExamControllerViewProps> = ({ onOpenDe
                       </td>
 
                       <td className="py-3.5 px-4">
-                        <div className="font-semibold text-[#0F172A]">{ex.studentName}</div>
-                        <div className="text-[11px] font-mono text-[#64748B] mt-0.5">{ex.registrationNumber}</div>
+                        <div className="flex items-center gap-2.5">
+                          <StudentAvatar student={studentById.get(ex.studentId)} fallbackName={ex.studentName} size="sm" />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[#0F172A] truncate">{ex.studentName}</div>
+                            <div className="text-[11px] font-mono text-[#64748B] mt-0.5 truncate">
+                              {ex.registrationNumber} · AY {formatSessionShort(ex.sessionId ?? 'SES-2026-27')}
+                            </div>
+                          </div>
+                        </div>
                       </td>
 
                       <td className="py-3.5 px-4">
@@ -600,6 +704,18 @@ export const ExamControllerView: React.FC<ExamControllerViewProps> = ({ onOpenDe
                             </button>
                           )}
 
+                          {ex.status === 'Result Published' && ex.publishedScore && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewMarksheet(ex)}
+                              title="View & Print Official Marksheet"
+                              aria-label={`View marksheet for ${ex.id}`}
+                              className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#15803D]/35 bg-[#F0FDF4] text-[#15803D] hover:bg-[#15803D] hover:text-white transition-colors cursor-pointer"
+                            >
+                              <Award className="w-4 h-4" />
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => onOpenDetail?.({ type: 'student', studentId: ex.studentId })}
@@ -627,6 +743,242 @@ export const ExamControllerView: React.FC<ExamControllerViewProps> = ({ onOpenDe
           itemLabel="exam forms"
         />
       </div>
+        </>
+      )}
+
+      {/* ===================================================================== */}
+      {/* TAB 2: STUDENT PROGRESSION & ANNUAL PROMOTION CONSOLE                 */}
+      {/* ===================================================================== */}
+      {activeTab === 'promotions' && (
+        <div className="space-y-5">
+          {/* Eligible Passed Students Ready for Promotion */}
+          <div className="rounded-lg border border-[#E2E8F0] bg-white overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#0F294A]">
+                  Passed Students Eligible for Next Semester / Academic Year Promotion ({promotableExams.length})
+                </h3>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  Promoting retains full historical exam records, enrols the candidate in the next academic session, and generates the updated year-wise fee demand.
+                </p>
+              </div>
+              {selectedPromoteIds.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    bulkPromoteStudents(Array.from(selectedPromoteIds));
+                    setSelectedPromoteIds(new Set());
+                  }}
+                  className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#15803D] rounded-md hover:bg-[#166534] cursor-pointer"
+                >
+                  <ArrowUpRight className="w-4 h-4" />
+                  <span>Bulk Promote Selected ({selectedPromoteIds.size})</span>
+                </button>
+              )}
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#E2E8F0] text-[#64748B] bg-white">
+                    <th className="py-3 px-4 w-10">
+                      <input
+                        type="checkbox"
+                        disabled={promotableExams.length === 0}
+                        checked={
+                          promotableExams.length > 0 &&
+                          promotableExams.every((e) => selectedPromoteIds.has(e.id))
+                        }
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedPromoteIds(new Set(promotableExams.map((x) => x.id)));
+                          } else {
+                            setSelectedPromoteIds(new Set());
+                          }
+                        }}
+                        aria-label="Select all eligible students for promotion"
+                        className="rounded border-[#94A3B8] cursor-pointer"
+                      />
+                    </th>
+                    <th className="py-3 px-4 font-semibold">Candidate & Reg No.</th>
+                    <th className="py-3 px-4 font-semibold">Current Standing</th>
+                    <th className="py-3 px-4 font-semibold">Result / SGPA</th>
+                    <th className="py-3 px-4 font-semibold">Target Progression</th>
+                    <th className="py-3 px-4 font-semibold text-right">Next-Year Fee Demand</th>
+                    <th className="py-3 px-4 font-semibold text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2E8F0]">
+                  {promotableExams.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 px-4 text-center text-xs text-[#64748B]">
+                        No unpromoted passed exam results in this academic year filter. Publish semester results or switch to AY 2025–26 / All Years to view historical promotions.
+                      </td>
+                    </tr>
+                  ) : (
+                    promotableExams.map((ex) => {
+                      const crs = courseById.get(ex.courseId);
+                      const fromSes = ex.sessionId ?? 'SES-2025-26';
+                      const nextSes = getNextSessionId(fromSes);
+                      const nextSem = getNextSemesterLabel(ex.semester);
+                      const targetFee = getCourseFeeForSession(ex.courseId, nextSes);
+                      const demand = targetFee.tuitionFee + targetFee.developmentFee;
+                      return (
+                        <tr key={ex.id} className="hover:bg-[#F8FAFC]">
+                          <td className="py-3.5 px-4">
+                            <input
+                              type="checkbox"
+                              checked={selectedPromoteIds.has(ex.id)}
+                              onChange={() =>
+                                setSelectedPromoteIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(ex.id)) next.delete(ex.id);
+                                  else next.add(ex.id);
+                                  return next;
+                                })
+                              }
+                              aria-label={`Select ${ex.studentName} for promotion`}
+                              className="rounded border-[#94A3B8] cursor-pointer"
+                            />
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <div className="flex items-center gap-2.5">
+                              <StudentAvatar student={studentById.get(ex.studentId)} fallbackName={ex.studentName} size="sm" />
+                              <div>
+                                <div className="font-semibold text-[#0F172A]">{ex.studentName}</div>
+                                <div className="font-mono text-[11px] text-[#64748B]">{ex.registrationNumber}</div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <div className="font-medium text-[#0F172A]">{crs?.name ?? ex.courseId}</div>
+                            <div className="font-mono text-[11px] text-[#64748B]">
+                              {ex.semester} · AY {formatSessionShort(fromSes)}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 font-mono tabular-nums">
+                            <span className="font-bold text-[#15803D]">
+                              SGPA {ex.publishedScore?.sgpa.toFixed(2)} ({ex.publishedScore?.grade})
+                            </span>
+                            <div className="text-[11px] text-[#64748B]">
+                              {ex.publishedScore?.totalMarks}/{ex.publishedScore?.maxMarks} · Pass
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <div className="font-semibold text-[#0F294A]">{nextSem}</div>
+                            <div className="font-mono text-[11px] text-[#C2571A] font-semibold">
+                              → AY {formatSessionShort(nextSes)}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono tabular-nums">
+                            <div className="font-bold text-[#0F294A]">INR {demand.toLocaleString('en-IN')}</div>
+                            <div className="text-[10px] text-[#64748B]">{targetFee.version}</div>
+                          </td>
+                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setPreviewMarksheet(ex)}
+                                title="View Official Marksheet"
+                                className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-[#CBD5E1] bg-white text-[#0F294A] hover:bg-[#EEF4FA] cursor-pointer"
+                              >
+                                <Award className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => promoteStudent(ex.id)}
+                                className="min-h-[32px] inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-white bg-[#15803D] rounded-md hover:bg-[#166534] cursor-pointer"
+                              >
+                                <ArrowUpRight className="w-3.5 h-3.5" />
+                                <span>Promote</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Historical Progression & Promotion Register */}
+          <div className="rounded-lg border border-[#E2E8F0] bg-white overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[#0F294A]">
+                  Annual Student Progression Ledger ({scopedProgressions.length})
+                </h3>
+                <p className="text-[11px] text-[#64748B]">
+                  Audit-locked record of year-over-year student promotions with historical session retention and fee demand settlement.
+                </p>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#E2E8F0] text-[#64748B] bg-white">
+                    <th className="py-3 px-4 font-semibold">Progression ID & Date</th>
+                    <th className="py-3 px-4 font-semibold">Student</th>
+                    <th className="py-3 px-4 font-semibold">Progression Path</th>
+                    <th className="py-3 px-4 font-semibold text-right">SGPA</th>
+                    <th className="py-3 px-4 font-semibold text-right">Next-Year Fee</th>
+                    <th className="py-3 px-4 font-semibold">Fee Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2E8F0]">
+                  {scopedProgressions.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-xs text-[#64748B]">
+                        No student progression records in the selected academic year.
+                      </td>
+                    </tr>
+                  ) : (
+                    scopedProgressions.map((pr) => (
+                      <tr key={pr.id} className="hover:bg-[#F8FAFC]">
+                        <td className="py-3 px-4 font-mono">
+                          <div className="font-bold text-[#0F294A]">{pr.id}</div>
+                          <div className="text-[11px] text-[#64748B]">{formatDateDDMMYYYY(pr.promotedAt)}</div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-2">
+                            <StudentAvatar student={studentById.get(pr.studentId)} fallbackName={pr.studentName} size="xs" />
+                            <div>
+                              <div className="font-semibold text-[#0F172A]">{pr.studentName}</div>
+                              <div className="text-[11px] text-[#64748B]">{courseById.get(pr.courseId)?.name ?? pr.courseId}</div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-[#0F294A]">
+                            {pr.fromSemester} → {pr.toSemester}
+                          </div>
+                          <div className="font-mono text-[11px] text-[#64748B]">
+                            AY {formatSessionShort(pr.fromSessionId)} → AY {formatSessionShort(pr.toSessionId)}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-[#15803D]">
+                          {pr.sgpa.toFixed(2)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums">
+                          <div className="font-bold text-[#0F172A]">
+                            INR {pr.feeDemandAmount.toLocaleString('en-IN')}
+                          </div>
+                          <div className="text-[10px] text-[#64748B]">{pr.feeVersion ?? 'Standard'}</div>
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <StatusText status={pr.feePaymentStatus} />
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ===================================================================== */}
       {/* SLIDE-OVER SIDE DETAIL DRAWER: EXAM FORM, ADMIT CARD & REVALUATION    */}
@@ -643,16 +995,26 @@ export const ExamControllerView: React.FC<ExamControllerViewProps> = ({ onOpenDe
           >
             {/* Sticky Header */}
             <div className="px-5 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-start justify-between gap-3 shrink-0">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-sm font-bold text-[#0F294A]">{drawerExam.id}</span>
-                  <StatusText status={drawerExam.status} />
-                  <span className="text-[11px] font-mono text-[#64748B]">· {drawerExam.semester}</span>
-                </div>
-                <div className="text-xs text-[#475569] mt-1 truncate">
-                  <strong className="text-[#0F172A]">{drawerExam.studentName}</strong> · Reg:{' '}
-                  <span className="font-mono font-semibold text-[#0F294A]">{drawerExam.registrationNumber}</span> ·{' '}
-                  {drawerCourse.name}
+              <div className="flex items-start gap-3 min-w-0">
+                <StudentAvatar
+                  student={studentById.get(drawerExam.studentId)}
+                  fallbackName={drawerExam.studentName}
+                  size="md"
+                  shape="rounded"
+                />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-sm font-bold text-[#0F294A]">{drawerExam.id}</span>
+                    <StatusText status={drawerExam.status} />
+                    <span className="text-[11px] font-mono text-[#64748B]">
+                      · {drawerExam.semester} · AY {formatSessionShort(drawerExam.sessionId ?? 'SES-2026-27')}
+                    </span>
+                  </div>
+                  <div className="text-xs text-[#475569] mt-1 truncate">
+                    <strong className="text-[#0F172A]">{drawerExam.studentName}</strong> · Reg:{' '}
+                    <span className="font-mono font-semibold text-[#0F294A]">{drawerExam.registrationNumber}</span> ·{' '}
+                    {drawerCourse.name}
+                  </div>
                 </div>
               </div>
 
@@ -970,6 +1332,30 @@ export const ExamControllerView: React.FC<ExamControllerViewProps> = ({ onOpenDe
                     <span>Publish Result</span>
                   </button>
                 )}
+                {drawerExam.publishedScore && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewMarksheet(drawerExam)}
+                    className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F766E] rounded-md hover:bg-[#115E59] cursor-pointer"
+                  >
+                    <Award className="w-3.5 h-3.5" />
+                    <span>Official Marksheet</span>
+                  </button>
+                )}
+                {drawerExam.status === 'Result Published' &&
+                  drawerExam.publishedScore?.resultStatus === 'Pass' &&
+                  !state.progressions.some(
+                    (p) => p.studentId === drawerExam.studentId && p.fromSessionId === (drawerExam.sessionId ?? 'SES-2026-27')
+                  ) && (
+                    <button
+                      type="button"
+                      onClick={() => promoteStudent(drawerExam.id)}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#15803D] rounded-md hover:bg-[#166534] cursor-pointer"
+                    >
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                      <span>Promote Student</span>
+                    </button>
+                  )}
                 {drawerExam.status !== 'Held' && drawerExam.status !== 'Result Published' && (
                   <button
                     type="button"
@@ -997,10 +1383,22 @@ export const ExamControllerView: React.FC<ExamControllerViewProps> = ({ onOpenDe
       {previewAdmit && (
         <AdmitCardModal
           examApp={previewAdmit}
+          student={studentById.get(previewAdmit.studentId)}
           university={state.universities.find((u) => u.id === previewAdmit.universityId)}
           college={collegeById.get(previewAdmit.collegeId)}
           course={courseById.get(previewAdmit.courseId)}
           onClose={() => setPreviewAdmit(null)}
+        />
+      )}
+
+      {previewMarksheet && (
+        <MarksheetModal
+          examApp={previewMarksheet}
+          student={studentById.get(previewMarksheet.studentId)}
+          university={state.universities.find((u) => u.id === previewMarksheet.universityId)}
+          college={collegeById.get(previewMarksheet.collegeId)}
+          course={courseById.get(previewMarksheet.courseId)}
+          onClose={() => setPreviewMarksheet(null)}
         />
       )}
     </div>

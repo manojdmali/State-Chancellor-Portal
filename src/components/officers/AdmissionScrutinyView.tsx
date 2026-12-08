@@ -35,6 +35,8 @@ import { KeyDetailHighlights } from '../KeyDetailHighlights';
 import { DocumentPreviewModal } from '../DocumentPreviewModal';
 import { DetailRoute } from '../InnerDetailPages';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../../utils/dateFormat';
+import { StudentAvatar } from '../StudentAvatar';
+import { ACADEMIC_YEAR_OPTIONS, formatSessionShort } from '../../data/annualLifecycleSeed';
 
 interface AdmissionScrutinyViewProps {
   defaultTab?: 'scrutiny' | 'merit';
@@ -64,6 +66,9 @@ export const AdmissionScrutinyView: React.FC<AdmissionScrutinyViewProps> = ({
     generateMeritList,
     publishMeritList,
     notify,
+    selectedSessionId,
+    setSelectedSessionId,
+    getCourseSeatsForSession,
   } = usePortal();
 
   const [tab, setTab] = useState<'scrutiny' | 'merit'>(defaultTab);
@@ -108,16 +113,25 @@ export const AdmissionScrutinyView: React.FC<AdmissionScrutinyViewProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [drawerAppId, drawerMeritId, previewDocIdx]);
 
-  // Strict Multi-Tenant Scope Enforcement
+  // Reset transient selection/drawer state when Academic Year changes
+  useEffect(() => {
+    setDrawerAppId(null);
+    setDrawerMeritId(null);
+    setSelectedBulkIds(new Set());
+    setQueuePage(1);
+  }, [selectedSessionId]);
+
+  // Strict Multi-Tenant + Academic Year Scope Enforcement
   const scopedApplications = useMemo(() => {
     return state.applications.filter((app) => {
+      if (selectedSessionId !== 'ALL' && app.sessionId !== selectedSessionId) return false;
       const uniId = app.allottedUniversityId ?? app.preferences[0]?.universityId;
       const colId = app.allottedCollegeId ?? app.preferences[0]?.collegeId;
       if (currentUser?.collegeId && colId !== currentUser.collegeId) return false;
       if (currentUser?.universityId && uniId !== currentUser.universityId) return false;
       return true;
     });
-  }, [state.applications, currentUser]);
+  }, [state.applications, currentUser, selectedSessionId]);
 
   const studentById = useMemo(
     () => new Map(state.students.map((s) => [s.id, s])),
@@ -250,6 +264,7 @@ export const AdmissionScrutinyView: React.FC<AdmissionScrutinyViewProps> = ({
   const scopedMeritLists = useMemo(() => {
     const q = meritSearch.trim().toLowerCase();
     return state.meritLists.filter((m) => {
+      if (selectedSessionId !== 'ALL' && m.sessionId !== selectedSessionId) return false;
       if (currentUser?.collegeId && m.collegeId !== currentUser.collegeId) return false;
       if (currentUser?.universityId && m.universityId !== currentUser.universityId) return false;
       if (!q) return true;
@@ -262,7 +277,7 @@ export const AdmissionScrutinyView: React.FC<AdmissionScrutinyViewProps> = ({
         (col?.name.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [state.meritLists, currentUser, meritSearch, courseById, collegeById]);
+  }, [state.meritLists, currentUser, selectedSessionId, meritSearch, courseById, collegeById]);
 
   const drawerMerit = useMemo(
     () => (drawerMeritId ? state.meritLists.find((m) => m.id === drawerMeritId) ?? null : null),
@@ -567,6 +582,18 @@ export const AdmissionScrutinyView: React.FC<AdmissionScrutinyViewProps> = ({
 
               <div className="flex flex-wrap items-center gap-2.5">
                 <select
+                  value={selectedSessionId}
+                  onChange={(e) => setSelectedSessionId(e.target.value)}
+                  aria-label="Filter applications by Academic Year"
+                  className="rounded-md border border-[#CBD5E1] bg-[#EEF4FA] px-3 py-2 text-xs font-mono font-semibold text-[#0F294A]"
+                >
+                  {ACADEMIC_YEAR_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      AY {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <select
                   value={statusFilter}
                   onChange={(e) => {
                     setStatusFilter(e.target.value);
@@ -654,13 +681,20 @@ export const AdmissionScrutinyView: React.FC<AdmissionScrutinyViewProps> = ({
                             <div className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-[#64748B] mt-0.5">
                               <Calendar className="w-3 h-3 text-[#94A3B8]" />
                               <span>{formatDateDDMMYYYY(app.submittedAt)}</span>
+                              <span className="text-[#94A3B8]">·</span>
+                              <span className="text-[#0F294A] font-semibold">{formatSessionShort(app.sessionId)}</span>
                             </div>
                           </td>
 
                           <td className="py-3.5 px-4">
-                            <div className="font-semibold text-[#0F172A]">{app.studentName}</div>
-                            <div className="text-[11px] font-mono text-[#64748B] mt-0.5">
-                              {student?.apaarId ? `APAAR ${student.apaarId}` : app.studentId} · {app.category}
+                            <div className="flex items-center gap-2.5">
+                              <StudentAvatar student={student} fallbackName={app.studentName} size="sm" />
+                              <div className="min-w-0">
+                                <div className="font-semibold text-[#0F172A] truncate">{app.studentName}</div>
+                                <div className="text-[11px] font-mono text-[#64748B] mt-0.5 truncate">
+                                  {student?.apaarId ? `APAAR ${student.apaarId}` : app.studentId} · {app.category}
+                                </div>
+                              </div>
                             </div>
                           </td>
 
@@ -777,10 +811,14 @@ export const AdmissionScrutinyView: React.FC<AdmissionScrutinyViewProps> = ({
                     <option value="">No programmes in current scope</option>
                   ) : (
                     scopedCourses.map((c) => {
-                      const openSeats = Math.max(0, c.totalSeats - c.filledSeats);
+                      const seatInfo = getCourseSeatsForSession(
+                        c.id,
+                        selectedSessionId === 'ALL' ? 'SES-2026-27' : selectedSessionId
+                      );
+                      const openSeats = Math.max(0, seatInfo.totalSeats - c.filledSeats);
                       return (
                         <option key={c.id} value={c.id}>
-                          {c.name} ({openSeats} open / {c.totalSeats} seats)
+                          {c.name} ({openSeats} open / {seatInfo.totalSeats} seats)
                         </option>
                       );
                     })
@@ -971,17 +1009,25 @@ export const AdmissionScrutinyView: React.FC<AdmissionScrutinyViewProps> = ({
           >
             {/* Sticky Drawer Header */}
             <div className="px-5 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-start justify-between gap-3 shrink-0">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-sm font-bold text-[#0F294A]">{drawerApp.id}</span>
-                  <StatusText status={drawerApp.status} />
-                  <span className="text-[11px] font-mono tabular-nums text-[#64748B]">
-                    · {formatDateDDMMYYYY(drawerApp.submittedAt)}
-                  </span>
-                </div>
-                <div className="text-xs text-[#475569] mt-1 truncate">
-                  <strong className="text-[#0F172A]">{drawerApp.studentName}</strong> ({drawerApp.category}) ·{' '}
-                  {activeCourse?.name ?? 'Programme'}
+              <div className="flex items-start gap-3 min-w-0">
+                <StudentAvatar
+                  student={studentById.get(drawerApp.studentId)}
+                  fallbackName={drawerApp.studentName}
+                  size="md"
+                  shape="rounded"
+                />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-sm font-bold text-[#0F294A]">{drawerApp.id}</span>
+                    <StatusText status={drawerApp.status} />
+                    <span className="text-[11px] font-mono tabular-nums text-[#64748B]">
+                      · {formatDateDDMMYYYY(drawerApp.submittedAt)} · AY {formatSessionShort(drawerApp.sessionId)}
+                    </span>
+                  </div>
+                  <div className="text-xs text-[#475569] mt-1 truncate">
+                    <strong className="text-[#0F172A]">{drawerApp.studentName}</strong> ({drawerApp.category}) ·{' '}
+                    {activeCourse?.name ?? 'Programme'}
+                  </div>
                 </div>
               </div>
 

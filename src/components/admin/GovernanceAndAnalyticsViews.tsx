@@ -47,7 +47,10 @@ import { StatusText } from '../StatusText';
 import { PaginationBar } from '../PaginationBar';
 import { DetailRoute } from '../InnerDetailPages';
 import { InstitutionLogo } from '../InstitutionCrestAndApaar';
+import { StudentAvatar } from '../StudentAvatar';
 import { evaluateStudentEligibility, resolveEligibilityRule } from '../../utils/eligibilityValidator';
+import { formatDateDDMMYYYY } from '../../utils/dateFormat';
+import { ACADEMIC_YEAR_OPTIONS, formatSessionShort } from '../../data/annualLifecycleSeed';
 import {
   AcademicSession,
   College,
@@ -127,7 +130,14 @@ interface DetailNavProps {
 }
 
 export const AnalyticsDashboardView: React.FC<DetailNavProps> = ({ onOpenDetail }) => {
-  const { state, currentUser, notify } = usePortal();
+  const {
+    state,
+    currentUser,
+    notify,
+    selectedSessionId,
+    setSelectedSessionId,
+    getCourseSeatsForSession,
+  } = usePortal();
   const [uniFilter, setUniFilter] = useState<string>(currentUser?.universityId ?? 'ALL');
   const [courseFilter, setCourseFilter] = useState<string>('ALL');
 
@@ -138,15 +148,18 @@ export const AnalyticsDashboardView: React.FC<DetailNavProps> = ({ onOpenDetail 
   const [dirPage, setDirPage] = useState(1);
   const [dirPageSize, setDirPageSize] = useState(10);
 
-  // Sync university/course filter cleanly whenever stakeholder role changes
+  // Sync university/course filter cleanly whenever stakeholder role or academic year changes
   useEffect(() => {
     setUniFilter(currentUser?.universityId ?? 'ALL');
     setCourseFilter('ALL');
     setDirPage(1);
-  }, [currentUser?.id, currentUser?.universityId]);
+  }, [currentUser?.id, currentUser?.universityId, selectedSessionId]);
+
+  const targetSessionForSeats = selectedSessionId === 'ALL' ? 'SES-2026-27' : selectedSessionId;
 
   const scopedApps = useMemo(() => {
     return state.applications.filter((a) => {
+      if (selectedSessionId !== 'ALL' && a.sessionId !== selectedSessionId) return false;
       const uid = a.allottedUniversityId ?? a.preferences[0]?.universityId;
       const cid = a.allottedCollegeId ?? a.preferences[0]?.collegeId;
       const crsid = a.allottedCourseId ?? a.preferences[0]?.courseId;
@@ -156,7 +169,7 @@ export const AnalyticsDashboardView: React.FC<DetailNavProps> = ({ onOpenDetail 
       if (courseFilter !== 'ALL' && crsid !== courseFilter) return false;
       return true;
     });
-  }, [state.applications, currentUser, uniFilter, courseFilter]);
+  }, [state.applications, currentUser, uniFilter, courseFilter, selectedSessionId]);
 
   const scopedCourses = useMemo(() => {
     return state.courses.filter((c) => {
@@ -170,12 +183,13 @@ export const AnalyticsDashboardView: React.FC<DetailNavProps> = ({ onOpenDetail 
 
   const scopedPayments = useMemo(() => {
     return state.payments.filter((p) => {
+      if (selectedSessionId !== 'ALL' && (p.sessionId ?? 'SES-2026-27') !== selectedSessionId) return false;
       if (currentUser?.collegeId && p.collegeId !== currentUser.collegeId) return false;
       if (currentUser?.universityId && p.universityId !== currentUser.universityId) return false;
       if (uniFilter !== 'ALL' && p.universityId !== uniFilter) return false;
       return true;
     });
-  }, [state.payments, currentUser, uniFilter]);
+  }, [state.payments, currentUser, uniFilter, selectedSessionId]);
 
   const scopedGrievances = useMemo(() => {
     return state.grievances.filter((g) => {
@@ -185,6 +199,25 @@ export const AnalyticsDashboardView: React.FC<DetailNavProps> = ({ onOpenDetail 
       return true;
     });
   }, [state.grievances, currentUser, uniFilter]);
+
+  const cohortBreakdown = useMemo(() => {
+    const relevantStudents = state.students.filter((s) => {
+      if (selectedSessionId === 'ALL') return true;
+      return (s.currentSessionId ?? 'SES-2026-27') === selectedSessionId || s.admissionSessionId === selectedSessionId;
+    });
+    const freshCount = relevantStudents.filter((s) => (s.cohortType ?? 'Fresh Intake') === 'Fresh Intake').length;
+    const promotedCount = relevantStudents.filter((s) => s.cohortType === 'Promoted Senior').length;
+    const promotionsInYear = (state.progressions ?? []).filter(
+      (pr) => selectedSessionId === 'ALL' || pr.toSessionId === selectedSessionId || pr.fromSessionId === selectedSessionId
+    ).length;
+    return { freshCount, promotedCount, promotionsInYear };
+  }, [state.students, state.progressions, selectedSessionId]);
+
+  const sessionNotices = useMemo(() => {
+    return state.notices
+      .filter((n) => selectedSessionId === 'ALL' || (n.sessionId ?? 'SES-2026-27') === selectedSessionId)
+      .slice(0, 3);
+  }, [state.notices, selectedSessionId]);
 
   const uniqueStudentCount = useMemo(
     () => new Set(scopedApps.map((a) => a.studentId)).size,
@@ -201,7 +234,10 @@ export const AnalyticsDashboardView: React.FC<DetailNavProps> = ({ onOpenDetail 
     [scopedPayments]
   );
 
-  const totalCapacity = scopedCourses.reduce((s, c) => s + c.totalSeats, 0);
+  const totalCapacity = scopedCourses.reduce(
+    (s, c) => s + getCourseSeatsForSession(c.id, targetSessionForSeats).totalSeats,
+    0
+  );
   const totalFilled = scopedCourses.reduce((s, c) => s + c.filledSeats, 0);
   const seatFillPct = totalCapacity > 0 ? Math.round((totalFilled / totalCapacity) * 100) : 0;
 
@@ -282,19 +318,20 @@ export const AnalyticsDashboardView: React.FC<DetailNavProps> = ({ onOpenDetail 
       .filter((d) => d.value > 0);
   }, [scopedApps]);
 
-  // Chart 4: Horizontal Stacked Bar Graph — Programme-Wise Seat Occupancy
+  // Chart 4: Horizontal Stacked Bar Graph — Programme-Wise Seat Occupancy (Year-Aware)
   const seatOccupancyData = useMemo(() => {
     return scopedCourses.slice(0, 8).map((crs) => {
-      const open = Math.max(0, crs.totalSeats - crs.filledSeats);
+      const seatInfo = getCourseSeatsForSession(crs.id, targetSessionForSeats);
+      const open = Math.max(0, seatInfo.totalSeats - crs.filledSeats);
       return {
         name: crs.name.length > 26 ? `${crs.name.slice(0, 24)}…` : crs.name,
         fullName: crs.name,
         Filled: crs.filledSeats,
         Available: open,
-        total: crs.totalSeats,
+        total: seatInfo.totalSeats,
       };
     });
-  }, [scopedCourses]);
+  }, [scopedCourses, getCourseSeatsForSession, targetSessionForSeats]);
 
   // Filtered & Paginated Student Directory
   const filteredDirectory = useMemo(() => {
@@ -370,11 +407,26 @@ export const AnalyticsDashboardView: React.FC<DetailNavProps> = ({ onOpenDetail 
             Administrator & Institute Analytics Dashboard
           </h2>
           <p className="text-xs text-[#475569] mt-0.5">
-            Live multi-university figures reconciled against tenant records (SRS TC-012) · Session 2026–27
+            Live multi-university figures reconciled against tenant records (SRS TC-012) · AY {formatSessionShort(selectedSessionId)}
           </p>
         </div>
 
         <div className="no-print flex flex-wrap items-center gap-2">
+          <select
+            value={selectedSessionId}
+            onChange={(e) => {
+              setSelectedSessionId(e.target.value);
+              setDirPage(1);
+            }}
+            aria-label="Filter analytics by Academic Year"
+            className="min-h-[38px] rounded border border-[#CBD5E1] bg-[#EEF4FA] px-3 py-1.5 text-xs font-mono font-semibold text-[#0F294A]"
+          >
+            {ACADEMIC_YEAR_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                AY {opt.label}
+              </option>
+            ))}
+          </select>
           {!currentUser?.universityId && !currentUser?.collegeId && (
             <select
               value={uniFilter}
@@ -427,6 +479,68 @@ export const AnalyticsDashboardView: React.FC<DetailNavProps> = ({ onOpenDetail 
             <Printer className="w-3.5 h-3.5" />
             <span>Print PDF</span>
           </button>
+        </div>
+      </div>
+
+      {/* Annual Cohort Mix & Active Academic Year Notices Strip */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-5 rounded-lg border border-[#CBD5E1] bg-white p-4 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-[#0F294A] uppercase tracking-wide">
+              Cohort Composition · AY {formatSessionShort(selectedSessionId)}
+            </span>
+            <span className="font-mono text-[11px] font-semibold text-[#C2571A]">Annual Lifecycle</span>
+          </div>
+          <div className="grid grid-cols-3 gap-2.5 text-center">
+            <div className="rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+              <div className="text-[10px] font-semibold uppercase text-[#64748B]">Fresh Intake</div>
+              <div className="font-mono text-xl font-bold tabular-nums text-[#0F294A] mt-0.5">
+                {cohortBreakdown.freshCount}
+              </div>
+            </div>
+            <div className="rounded border border-[#BBF7D0] bg-[#F0FDF4] p-2.5">
+              <div className="text-[10px] font-semibold uppercase text-[#166534]">Promoted Seniors</div>
+              <div className="font-mono text-xl font-bold tabular-nums text-[#15803D] mt-0.5">
+                {cohortBreakdown.promotedCount}
+              </div>
+            </div>
+            <div className="rounded border border-[#FED7AA] bg-[#FFF7ED] p-2.5">
+              <div className="text-[10px] font-semibold uppercase text-[#9A3412]">Progressions</div>
+              <div className="font-mono text-xl font-bold tabular-nums text-[#C2571A] mt-0.5">
+                {cohortBreakdown.promotionsInYear}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-7 rounded-lg border border-[#CBD5E1] bg-white p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-[#0F294A] uppercase tracking-wide inline-flex items-center gap-1.5">
+              <Megaphone className="w-3.5 h-3.5 text-[#C2571A]" />
+              <span>Active Circulars & Notices · AY {formatSessionShort(selectedSessionId)}</span>
+            </span>
+            <span className="font-mono text-[11px] text-[#64748B]">{sessionNotices.length} highlighted</span>
+          </div>
+          {sessionNotices.length === 0 ? (
+            <div className="text-xs text-[#64748B] py-2">No notices published for this academic year yet.</div>
+          ) : (
+            <div className="divide-y divide-[#E2E8F0]">
+              {sessionNotices.map((n) => (
+                <div key={n.id} className="py-1.5 flex items-start justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[#0F172A] truncate">{n.title}</div>
+                    <div className="text-[11px] text-[#64748B] font-mono">
+                      {n.category} · Audience: {n.targetAudience ?? 'All'}
+                      {n.dueDate ? ` · Due ${formatDateDDMMYYYY(n.dueDate)}` : ''}
+                    </div>
+                  </div>
+                  <span className="font-mono text-[11px] text-[#64748B] shrink-0 tabular-nums">
+                    {formatDateDDMMYYYY(n.publishedAt)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -773,17 +887,22 @@ export const AnalyticsDashboardView: React.FC<DetailNavProps> = ({ onOpenDetail 
                 return (
                   <tr key={app.id} className="hover:bg-[#F8FAFC] transition-colors">
                     <td className="py-3.5 px-4">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onOpenDetail?.({ type: 'student', studentId: app.studentId, focusAppId: app.id })
-                        }
-                        className="font-semibold text-[13px] text-[#0F172A] hover:text-[#C2571A] hover:underline cursor-pointer text-left"
-                      >
-                        {app.studentName}
-                      </button>
-                      <div className="text-[11px] text-[#64748B] font-mono mt-0.5">
-                        {app.id} · APAAR {stu?.apaarId ?? 'Pending'}
+                      <div className="flex items-center gap-2.5">
+                        <StudentAvatar student={stu} fallbackName={app.studentName} size="xs" />
+                        <div className="min-w-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenDetail?.({ type: 'student', studentId: app.studentId, focusAppId: app.id })
+                            }
+                            className="font-semibold text-[13px] text-[#0F172A] hover:text-[#C2571A] hover:underline cursor-pointer text-left truncate block"
+                          >
+                            {app.studentName}
+                          </button>
+                          <div className="text-[11px] text-[#64748B] font-mono mt-0.5">
+                            {app.id} · APAAR {stu?.apaarId ?? 'Pending'} · AY {formatSessionShort(app.sessionId)}
+                          </div>
+                        </div>
                       </div>
                     </td>
                     <td className="py-3.5 px-4">
@@ -874,12 +993,60 @@ export const MasterGovernanceView: React.FC<DetailNavProps> = ({ onOpenDetail })
     submitMasterChangeRequest,
     reviewMasterChangeRequest,
     toggleUserStatus,
+    reviseAnnualSeatIntake,
+    reviseAnnualFeeSchedule,
+    getCourseSeatsForSession,
+    getCourseFeeForSession,
+    selectedSessionId,
     notify,
   } = usePortal();
 
-  const [subTab, setSubTab] = useState<'institutions' | 'sessions_courses' | 'rules' | 'approvals' | 'users'>(
-    'institutions'
+  const [subTab, setSubTab] = useState<
+    'institutions' | 'sessions_courses' | 'annual_revisions' | 'rules' | 'approvals' | 'users'
+  >('institutions');
+
+  // Dynamic Annual Seat Intake Revision State
+  const [revSessionId, setRevSessionId] = useState(
+    selectedSessionId === 'ALL' ? 'SES-2026-27' : selectedSessionId
   );
+  const [revCourseId, setRevCourseId] = useState(state.courses[0]?.id ?? 'CRS-001');
+  const [revOpen, setRevOpen] = useState('30');
+  const [revObc, setRevObc] = useState('16');
+  const [revSc, setRevSc] = useState('9');
+  const [revSt, setRevSt] = useState('5');
+  const [revEws, setRevEws] = useState('6');
+  const [revApprovalRef, setRevApprovalRef] = useState('AICTE/2026/SANCTION-REV-09');
+  const [revRemarks, setRevRemarks] = useState('Regulatory sanctioned intake expansion for active academic cycle.');
+
+  // Annual Fee Schedule Versioning State
+  const [feeSessionId, setFeeSessionId] = useState(
+    selectedSessionId === 'ALL' ? 'SES-2026-27' : selectedSessionId
+  );
+  const [feeCourseId, setFeeCourseId] = useState(state.courses[0]?.id ?? 'CRS-001');
+  const [feeAppInput, setFeeAppInput] = useState('600');
+  const [feeTuitionInput, setFeeTuitionInput] = useState('24000');
+  const [feeAdmissionInput, setFeeAdmissionInput] = useState('5500');
+  const [feeExamInput, setFeeExamInput] = useState('1200');
+  const [feeDevInput, setFeeDevInput] = useState('2500');
+  const [feeChangeNote, setFeeChangeNote] = useState('Annual Academic Council fee revision.');
+
+  useEffect(() => {
+    const seats = getCourseSeatsForSession(revCourseId, revSessionId);
+    setRevOpen(String(seats.categorySeats.open));
+    setRevObc(String(seats.categorySeats.obc));
+    setRevSc(String(seats.categorySeats.sc));
+    setRevSt(String(seats.categorySeats.st));
+    setRevEws(String(seats.categorySeats.ews));
+  }, [revCourseId, revSessionId, getCourseSeatsForSession]);
+
+  useEffect(() => {
+    const fee = getCourseFeeForSession(feeCourseId, feeSessionId);
+    setFeeAppInput(String(fee.applicationFee));
+    setFeeTuitionInput(String(fee.tuitionFee));
+    setFeeAdmissionInput(String(fee.admissionFee));
+    setFeeExamInput(String(fee.examFee));
+    setFeeDevInput(String(fee.developmentFee));
+  }, [feeCourseId, feeSessionId, getCourseFeeForSession]);
   const [masterViewMode, setMasterViewMode] = useState<'list' | 'grid'>('list');
   const [activeCreatePanel, setActiveCreatePanel] = useState<'none' | 'university' | 'college'>('none');
   const [courseDrawerPanel, setCourseDrawerPanel] = useState<'none' | 'course' | 'session'>('none');
@@ -1381,6 +1548,7 @@ export const MasterGovernanceView: React.FC<DetailNavProps> = ({ onOpenDetail })
           {[
             { id: 'institutions', label: 'Universities & Colleges' },
             { id: 'sessions_courses', label: 'Sessions & Courses' },
+            { id: 'annual_revisions', label: 'Annual Seats & Fees' },
             { id: 'rules', label: 'Eligibility Rules (4.3)' },
             {
               id: 'approvals',
@@ -3406,7 +3574,7 @@ export const MasterGovernanceView: React.FC<DetailNavProps> = ({ onOpenDetail })
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="font-mono text-[11px] text-[#64748B]">
-                      {req.id} · {req.entityType} ({req.actionType}) · {req.requestedAt.slice(0, 10)}
+                      {req.id} · {req.entityType} ({req.actionType}) · {formatDateDDMMYYYY(req.requestedAt)}
                     </div>
                     <div className="text-sm font-bold text-[#0F172A] mt-0.5">{req.title}</div>
                   </div>
@@ -3458,7 +3626,7 @@ export const MasterGovernanceView: React.FC<DetailNavProps> = ({ onOpenDetail })
                   </div>
                 ) : req.reviewedBy ? (
                   <div className="rounded bg-[#F8FAFC] border border-[#E2E8F0] px-3.5 py-2 text-[11px] text-[#475569]">
-                    <strong>{req.status}</strong> by {req.reviewedBy} on {req.reviewedAt?.slice(0, 10)} — {req.reviewRemarks}
+                    <strong>{req.status}</strong> by {req.reviewedBy} on {formatDateDDMMYYYY(req.reviewedAt)} — {req.reviewRemarks}
                   </div>
                 ) : null}
               </div>
@@ -3680,7 +3848,7 @@ export const MasterGovernanceView: React.FC<DetailNavProps> = ({ onOpenDetail })
                               <span className="text-[#64748B] ml-1.5">{log.details}</span>
                             </div>
                             <span className="font-mono text-[10px] text-[#64748B] shrink-0">
-                              {log.timestamp.slice(0, 10)}
+                              {formatDateDDMMYYYY(log.timestamp)}
                             </span>
                           </div>
                         ))}
@@ -3719,23 +3887,321 @@ export const MasterGovernanceView: React.FC<DetailNavProps> = ({ onOpenDetail })
           )}
         </div>
       )}
+
+      {/* TAB: ANNUAL SEAT INTAKE REVISIONS & FEE STRUCTURE VERSIONING */}
+      {subTab === 'annual_revisions' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+            {/* 1. Dynamic Annual Seat Intake Revisions */}
+            <div className="rounded-lg border border-[#CBD5E1] bg-white overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC]">
+                <h3 className="text-sm font-bold text-[#0F294A]">
+                  Dynamic Annual Seat Intake Revision (Category Matrix)
+                </h3>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  Revise sanctioned seats per branch & reservation category (Open, OBC, SC, ST, EWS) for a specific academic year with regulatory reference.
+                </p>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  reviseAnnualSeatIntake({
+                    sessionId: revSessionId,
+                    courseId: revCourseId,
+                    categorySeats: {
+                      open: Math.max(0, Number(revOpen) || 0),
+                      obc: Math.max(0, Number(revObc) || 0),
+                      sc: Math.max(0, Number(revSc) || 0),
+                      st: Math.max(0, Number(revSt) || 0),
+                      ews: Math.max(0, Number(revEws) || 0),
+                    },
+                    regulatoryRef: revApprovalRef.trim() || 'STATE/SEAT-REV',
+                    remarks: revRemarks.trim() || 'Annual seat revision.',
+                  });
+                }}
+                className="p-5 space-y-4 text-xs"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#0F172A] mb-1">Academic Year</label>
+                    <select
+                      value={revSessionId}
+                      onChange={(e) => setRevSessionId(e.target.value)}
+                      className="w-full rounded border border-[#CBD5E1] bg-[#EEF4FA] px-3 py-2 font-mono font-semibold text-[#0F294A]"
+                    >
+                      {ACADEMIC_YEAR_OPTIONS.filter((o) => o.id !== 'ALL').map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          AY {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#0F172A] mb-1">Programme / Branch</label>
+                    <select
+                      value={revCourseId}
+                      onChange={(e) => setRevCourseId(e.target.value)}
+                      className="w-full rounded border border-[#CBD5E1] bg-white px-3 py-2"
+                    >
+                      {state.courses.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.code} — {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-5 gap-2">
+                  {[
+                    { label: 'Open', val: revOpen, set: setRevOpen },
+                    { label: 'OBC', val: revObc, set: setRevObc },
+                    { label: 'SC', val: revSc, set: setRevSc },
+                    { label: 'ST', val: revSt, set: setRevSt },
+                    { label: 'EWS', val: revEws, set: setRevEws },
+                  ].map((f) => (
+                    <div key={f.label}>
+                      <label className="block font-semibold text-[#475569] mb-1 text-center">{f.label}</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={f.val}
+                        onChange={(e) => f.set(e.target.value)}
+                        className="w-full rounded border border-[#CBD5E1] px-2 py-1.5 text-center font-mono font-bold text-[#0F294A]"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between px-3 py-2 rounded bg-[#EEF4FA] border border-[#0F294A]/15 font-mono">
+                  <span className="text-[#475569]">Revised Sanctioned Intake Total</span>
+                  <span className="font-bold text-[#0F294A] text-sm">
+                    {(Number(revOpen) || 0) + (Number(revObc) || 0) + (Number(revSc) || 0) + (Number(revSt) || 0) + (Number(revEws) || 0)} Seats
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#0F172A] mb-1">Regulatory Approval Ref</label>
+                    <input
+                      type="text"
+                      value={revApprovalRef}
+                      onChange={(e) => setRevApprovalRef(e.target.value)}
+                      className="w-full rounded border border-[#CBD5E1] px-3 py-1.5 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#0F172A] mb-1">Revision Remarks</label>
+                    <input
+                      type="text"
+                      value={revRemarks}
+                      onChange={(e) => setRevRemarks(e.target.value)}
+                      className="w-full rounded border border-[#CBD5E1] px-3 py-1.5"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full min-h-[38px] py-2 font-semibold text-white bg-[#0F294A] rounded-md hover:bg-[#163A66] cursor-pointer"
+                >
+                  Save Annual Seat Intake Revision
+                </button>
+              </form>
+
+              <div className="border-t border-[#E2E8F0] px-5 py-3 bg-[#F8FAFC] text-[11px] font-bold text-[#0F294A] uppercase tracking-wide">
+                Recent Seat Intake Revisions ({(state.seatRevisions ?? []).length})
+              </div>
+              <div className="divide-y divide-[#E2E8F0] max-h-60 overflow-y-auto">
+                {(state.seatRevisions ?? []).slice(0, 8).map((sr) => {
+                  const crs = state.courses.find((c) => c.id === sr.courseId);
+                  return (
+                    <div key={sr.id} className="px-5 py-3 text-xs flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[#0F172A] truncate">
+                          {crs?.name ?? sr.courseId} · AY {formatSessionShort(sr.sessionId)}
+                        </div>
+                        <div className="font-mono text-[11px] text-[#64748B] mt-0.5">
+                          {sr.regulatoryRef} · Open {sr.categorySeats.open} / OBC {sr.categorySeats.obc} / SC {sr.categorySeats.sc} / ST {sr.categorySeats.st} / EWS {sr.categorySeats.ews}
+                        </div>
+                      </div>
+                      <div className="text-right font-mono shrink-0">
+                        <div className="font-bold text-[#15803D]">
+                          {sr.totalSeats} Seats ({sr.version})
+                        </div>
+                        <div className="text-[10px] text-[#64748B]">{formatDateDDMMYYYY(sr.effectiveDate)}</div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 2. Annual Fee Structure Versioning */}
+            <div className="rounded-lg border border-[#CBD5E1] bg-white overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC]">
+                <h3 className="text-sm font-bold text-[#0F294A]">
+                  Annual Fee Structure Versioning (Rate-Lock Governance)
+                </h3>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  Past payments stay permanently locked to their original year&apos;s version; new admissions and annual promotions use the updated schedule.
+                </p>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  reviseAnnualFeeSchedule({
+                    sessionId: feeSessionId,
+                    courseId: feeCourseId,
+                    applicationFee: Math.max(0, Number(feeAppInput) || 0),
+                    tuitionFee: Math.max(0, Number(feeTuitionInput) || 0),
+                    admissionFee: Math.max(0, Number(feeAdmissionInput) || 0),
+                    examFee: Math.max(0, Number(feeExamInput) || 0),
+                    developmentFee: Math.max(0, Number(feeDevInput) || 0),
+                    changeNote: feeChangeNote.trim() || 'Annual fee revision.',
+                  });
+                }}
+                className="p-5 space-y-4 text-xs"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#0F172A] mb-1">Academic Year</label>
+                    <select
+                      value={feeSessionId}
+                      onChange={(e) => setFeeSessionId(e.target.value)}
+                      className="w-full rounded border border-[#CBD5E1] bg-[#EEF4FA] px-3 py-2 font-mono font-semibold text-[#0F294A]"
+                    >
+                      {ACADEMIC_YEAR_OPTIONS.filter((o) => o.id !== 'ALL').map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          AY {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#0F172A] mb-1">Programme / Branch</label>
+                    <select
+                      value={feeCourseId}
+                      onChange={(e) => setFeeCourseId(e.target.value)}
+                      className="w-full rounded border border-[#CBD5E1] bg-white px-3 py-2"
+                    >
+                      {state.courses.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.code} — {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  {[
+                    { label: 'App Fee', val: feeAppInput, set: setFeeAppInput },
+                    { label: 'Tuition', val: feeTuitionInput, set: setFeeTuitionInput },
+                    { label: 'Admission', val: feeAdmissionInput, set: setFeeAdmissionInput },
+                    { label: 'Exam Fee', val: feeExamInput, set: setFeeExamInput },
+                    { label: 'Dev. Fee', val: feeDevInput, set: setFeeDevInput },
+                  ].map((f) => (
+                    <div key={f.label}>
+                      <label className="block font-semibold text-[#475569] mb-1">{f.label} (₹)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={f.val}
+                        onChange={(e) => f.set(e.target.value)}
+                        className="w-full rounded border border-[#CBD5E1] px-2 py-1.5 font-mono font-bold text-[#0F294A]"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-[#0F172A] mb-1">Revision Change Note / Resolution Ref</label>
+                  <input
+                    type="text"
+                    value={feeChangeNote}
+                    onChange={(e) => setFeeChangeNote(e.target.value)}
+                    className="w-full rounded border border-[#CBD5E1] px-3 py-1.5"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full min-h-[38px] py-2 font-semibold text-white bg-[#C2571A] rounded-md hover:bg-[#9E4312] cursor-pointer"
+                >
+                  Publish Versioned Annual Fee Schedule
+                </button>
+              </form>
+
+              <div className="border-t border-[#E2E8F0] px-5 py-3 bg-[#F8FAFC] text-[11px] font-bold text-[#0F294A] uppercase tracking-wide">
+                Year-Wise Fee Schedule Versions · AY {formatSessionShort(feeSessionId)}
+              </div>
+              <div className="divide-y divide-[#E2E8F0] max-h-60 overflow-y-auto">
+                {(state.feeSchedules ?? [])
+                  .filter((fs) => fs.sessionId === feeSessionId)
+                  .slice(0, 8)
+                  .map((fs) => {
+                    const crs = state.courses.find((c) => c.id === fs.courseId);
+                    return (
+                      <div key={fs.id} className="px-5 py-3 text-xs flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#0F172A] truncate">
+                            {crs?.name ?? fs.courseId}{' '}
+                            <span className="font-mono text-[#0F294A]">({fs.version})</span>
+                          </div>
+                          <div className="font-mono text-[11px] text-[#64748B] mt-0.5">
+                            Tuition ₹{fs.tuitionFee.toLocaleString('en-IN')} · Adm ₹{fs.admissionFee.toLocaleString('en-IN')} · Exam ₹{fs.examFee.toLocaleString('en-IN')}
+                          </div>
+                        </div>
+                        <div className="text-right font-mono shrink-0 text-[10px] text-[#64748B]">
+                          <div>{formatDateDDMMYYYY(fs.effectiveDate)}</div>
+                          <div className="text-[#15803D] font-semibold">Rate Locked</div>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
 
 export const NoticesPublisherView: React.FC = () => {
-  const { state, currentUser, publishNotice } = usePortal();
+  const { state, currentUser, publishNotice, selectedSessionId, setSelectedSessionId } = usePortal();
   const [title, setTitle] = useState('');
   const [titleHi, setTitleHi] = useState('');
   const [category, setCategory] = useState<NoticeCircular['category']>('Admission');
+  const [noticeSessionId, setNoticeSessionId] = useState(
+    selectedSessionId === 'ALL' ? 'SES-2026-27' : selectedSessionId
+  );
+  const [targetAudience, setTargetAudience] = useState<NonNullable<NoticeCircular['targetAudience']>>('All');
+  const [priority, setPriority] = useState<NonNullable<NoticeCircular['priority']>>('Important');
+  const [dueDate, setDueDate] = useState('');
   const [summary, setSummary] = useState('');
+  const [audienceFilter, setAudienceFilter] = useState<'ALL' | 'All' | 'Students' | 'Colleges' | 'Exam Cell'>('ALL');
   const [page, setPage] = useState(1);
-  const pageSize = 5;
+  const pageSize = 6;
 
-  const safePage = Math.min(page, Math.max(1, Math.ceil(state.notices.length / pageSize)));
+  useEffect(() => {
+    if (selectedSessionId !== 'ALL') setNoticeSessionId(selectedSessionId);
+    setPage(1);
+  }, [selectedSessionId]);
+
+  const filteredNotices = useMemo(() => {
+    return state.notices.filter((n) => {
+      if (selectedSessionId !== 'ALL' && (n.sessionId ?? 'SES-2026-27') !== selectedSessionId) return false;
+      if (audienceFilter !== 'ALL' && (n.targetAudience ?? 'All') !== audienceFilter) return false;
+      return true;
+    });
+  }, [state.notices, selectedSessionId, audienceFilter]);
+
+  const safePage = Math.min(page, Math.max(1, Math.ceil(filteredNotices.length / pageSize)));
   const pagedNotices = useMemo(
-    () => state.notices.slice((safePage - 1) * pageSize, safePage * pageSize),
-    [state.notices, safePage]
+    () => filteredNotices.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filteredNotices, safePage]
   );
 
   const handlePublish = (e: React.FormEvent) => {
@@ -3748,10 +4214,15 @@ export const NoticesPublisherView: React.FC = () => {
       universityId: currentUser?.universityId,
       collegeId: currentUser?.collegeId,
       category,
+      sessionId: noticeSessionId,
+      targetAudience,
+      priority,
+      dueDate: dueDate || undefined,
       summary: summary.trim(),
     });
     setTitle('');
     setTitleHi('');
+    setDueDate('');
     setSummary('');
     setPage(1);
   };
@@ -3761,16 +4232,46 @@ export const NoticesPublisherView: React.FC = () => {
       <form onSubmit={handlePublish} className="lg:col-span-5 rounded-lg border border-[#E2E8F0] bg-white p-6 space-y-3 h-fit">
         <h2 className="text-base font-bold text-[#0F294A] flex items-center gap-2">
           <Megaphone className="w-4 h-4 text-[#C2571A]" />
-          <span>Publish Official Notice / Circular</span>
+          <span>Publish Academic Year Notice / Circular</span>
         </h2>
         <div className="space-y-3 text-xs">
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block font-semibold mb-1">Academic Year *</label>
+              <select
+                value={noticeSessionId}
+                onChange={(e) => setNoticeSessionId(e.target.value)}
+                className="w-full rounded border border-[#CBD5E1] bg-[#EEF4FA] px-2.5 py-2 font-mono font-semibold text-[#0F294A]"
+              >
+                {ACADEMIC_YEAR_OPTIONS.filter((o) => o.id !== 'ALL').map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    AY {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Target Audience *</label>
+              <select
+                value={targetAudience}
+                onChange={(e) => setTargetAudience(e.target.value as NonNullable<NoticeCircular['targetAudience']>)}
+                className="w-full rounded border border-[#CBD5E1] bg-white px-2.5 py-2"
+              >
+                <option value="All">All Stakeholders</option>
+                <option value="Students">Students</option>
+                <option value="Colleges">Colleges & Institutes</option>
+                <option value="Exam Cell">Exam Cell</option>
+              </select>
+            </div>
+          </div>
+
           <div>
             <label className="block font-semibold mb-1">Notice Headline (English) *</label>
             <input
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. Second Round Seat Allotment Schedule"
+              placeholder="e.g. Second Round Seat Allotment & Fee Deadline"
               className="w-full rounded border border-[#CBD5E1] px-3 py-2"
               required
             />
@@ -3785,55 +4286,132 @@ export const NoticesPublisherView: React.FC = () => {
               className="w-full rounded border border-[#CBD5E1] px-3 py-2"
             />
           </div>
-          <div>
-            <label className="block font-semibold mb-1">Category</label>
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value as NoticeCircular['category'])}
-              className="w-full rounded border border-[#CBD5E1] bg-white px-3 py-2"
-            >
-              <option value="Admission">Admission</option>
-              <option value="Merit List">Merit List</option>
-              <option value="Examination">Examination</option>
-              <option value="Finance">Finance</option>
-              <option value="General">General</option>
-            </select>
+
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="block font-semibold mb-1">Category</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as NoticeCircular['category'])}
+                className="w-full rounded border border-[#CBD5E1] bg-white px-2 py-2"
+              >
+                <option value="Admission">Admission</option>
+                <option value="Merit List">Merit List</option>
+                <option value="Examination">Examination</option>
+                <option value="Promotion">Promotion</option>
+                <option value="Finance">Finance</option>
+                <option value="General">General</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Priority</label>
+              <select
+                value={priority}
+                onChange={(e) => setPriority(e.target.value as NonNullable<NoticeCircular['priority']>)}
+                className="w-full rounded border border-[#CBD5E1] bg-white px-2 py-2"
+              >
+                <option value="Urgent">Urgent</option>
+                <option value="Important">Important</option>
+                <option value="Standard">Standard</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Deadline</label>
+              <input
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="w-full rounded border border-[#CBD5E1] px-2 py-1.5 font-mono"
+              />
+            </div>
           </div>
+
           <div>
             <label className="block font-semibold mb-1">Circular Details *</label>
             <textarea
               rows={4}
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
-              placeholder="Provide official instructions, dates, and portal actions..."
+              placeholder="Provide official instructions, deadlines, and portal actions..."
               className="w-full rounded border border-[#CBD5E1] px-3 py-2"
               required
             />
           </div>
-          <button type="submit" className="w-full py-2.5 text-xs font-semibold text-white bg-[#0F294A] rounded-md cursor-pointer">
-            Publish to Portal & Student Dashboards
+          <button type="submit" className="w-full py-2.5 text-xs font-semibold text-white bg-[#0F294A] hover:bg-[#163A66] rounded-md cursor-pointer">
+            Broadcast to {targetAudience} Dashboards (AY {formatSessionShort(noticeSessionId)})
           </button>
         </div>
       </form>
 
       <div className="lg:col-span-7 rounded-lg border border-[#E2E8F0] bg-white overflow-hidden flex flex-col">
-        <div className="px-6 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC]">
-          <h3 className="text-base font-bold text-[#0F294A]">Active Published Circulars ({state.notices.length})</h3>
+        <div className="px-6 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-base font-bold text-[#0F294A]">
+            Published Circulars ({filteredNotices.length})
+          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={selectedSessionId}
+              onChange={(e) => setSelectedSessionId(e.target.value)}
+              aria-label="Filter circulars by Academic Year"
+              className="rounded border border-[#CBD5E1] bg-[#EEF4FA] px-2.5 py-1.5 text-xs font-mono font-semibold text-[#0F294A]"
+            >
+              {ACADEMIC_YEAR_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  AY {opt.label}
+                </option>
+              ))}
+            </select>
+            <select
+              value={audienceFilter}
+              onChange={(e) => {
+                setAudienceFilter(e.target.value as typeof audienceFilter);
+                setPage(1);
+              }}
+              aria-label="Filter circulars by Audience"
+              className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
+            >
+              <option value="ALL">All Audiences</option>
+              <option value="All">General (All)</option>
+              <option value="Students">Students</option>
+              <option value="Colleges">Colleges</option>
+              <option value="Exam Cell">Exam Cell</option>
+            </select>
+          </div>
         </div>
         <div className="divide-y divide-[#E2E8F0] px-6 flex-1">
-          {pagedNotices.map((n) => (
-            <div key={n.id} className="py-3.5 space-y-1">
-              <div className="text-xs text-[#64748B] font-mono">
-                {n.id} · {n.scope} · {n.category} · {n.publishedAt}
-              </div>
-              <div className="text-sm font-semibold text-[#0F172A]">{n.title}</div>
-              <p className="text-xs text-[#475569]">{n.summary}</p>
+          {pagedNotices.length === 0 ? (
+            <div className="py-10 text-center text-xs text-[#64748B]">
+              No notices published for this Academic Year and audience filter.
             </div>
-          ))}
+          ) : (
+            pagedNotices.map((n) => (
+              <div key={n.id} className="py-3.5 space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                  <span className="text-[#64748B]">
+                    {n.id} · <strong className="text-[#0F294A]">AY {formatSessionShort(n.sessionId ?? 'SES-2026-27')}</strong> ·{' '}
+                    {n.category} · Audience: <strong className="text-[#C2571A]">{n.targetAudience ?? 'All'}</strong>
+                  </span>
+                  <span className="text-[#64748B] tabular-nums">{formatDateDDMMYYYY(n.publishedAt)}</span>
+                </div>
+                <div className="text-sm font-semibold text-[#0F172A] flex items-center gap-2">
+                  <span>{n.title}</span>
+                  {n.priority === 'Urgent' && (
+                    <span className="text-[10px] font-mono font-bold uppercase text-[#B91C1C]">[URGENT]</span>
+                  )}
+                </div>
+                <p className="text-xs text-[#475569]">{n.summary}</p>
+                {n.dueDate && (
+                  <div className="text-[11px] font-mono font-semibold text-[#92400E]">
+                    Deadline: {formatDateDDMMYYYY(n.dueDate)}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
         </div>
         <PaginationBar
           currentPage={safePage}
-          totalItems={state.notices.length}
+          totalItems={filteredNotices.length}
           pageSize={pageSize}
           onPageChange={setPage}
           itemLabel="circulars"

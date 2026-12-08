@@ -17,6 +17,8 @@ import {
 import { usePortal } from '../../context/PortalContext';
 import { ROLE_LABELS } from '../../i18n/translations';
 import { PaginationBar } from '../PaginationBar';
+import { formatDateDDMMYYYY } from '../../utils/dateFormat';
+import { ACADEMIC_YEAR_OPTIONS, formatSessionShort } from '../../data/annualLifecycleSeed';
 
 type ReportTypeId =
   | 'seat_matrix'
@@ -122,7 +124,15 @@ function triggerDownload(filename: string, content: string, mimeType: string) {
 }
 
 export const ReportGeneratorView: React.FC = () => {
-  const { state, currentUser, notify } = usePortal();
+  const {
+    state,
+    currentUser,
+    notify,
+    selectedSessionId,
+    setSelectedSessionId,
+    getCourseSeatsForSession,
+    getCourseFeeForSession,
+  } = usePortal();
 
   const lockedUni = currentUser?.universityId ?? '';
   const lockedCol = currentUser?.collegeId ?? '';
@@ -175,6 +185,8 @@ export const ReportGeneratorView: React.FC = () => {
     const crsMap = new Map(state.courses.map((c) => [c.id, c]));
     const stuMap = new Map(state.students.map((s) => [s.id, s]));
 
+    const targetSession = selectedSessionId === 'ALL' ? 'SES-2026-27' : selectedSessionId;
+
     const filteredCourses = state.courses.filter((c) => {
       if (effectiveUni !== 'ALL' && c.universityId !== effectiveUni) return false;
       if (effectiveCol !== 'ALL' && c.collegeId !== effectiveCol) return false;
@@ -183,6 +195,7 @@ export const ReportGeneratorView: React.FC = () => {
     });
 
     const filteredApps = state.applications.filter((a) => {
+      if (selectedSessionId !== 'ALL' && a.sessionId !== selectedSessionId) return false;
       const uId = a.allottedUniversityId ?? a.preferences[0]?.universityId;
       const cId = a.allottedCollegeId ?? a.preferences[0]?.collegeId;
       const crsId = a.allottedCourseId ?? a.preferences[0]?.courseId;
@@ -193,12 +206,14 @@ export const ReportGeneratorView: React.FC = () => {
     });
 
     const filteredPayments = state.payments.filter((p) => {
+      if (selectedSessionId !== 'ALL' && (p.sessionId ?? 'SES-2026-27') !== selectedSessionId) return false;
       if (effectiveUni !== 'ALL' && p.universityId !== effectiveUni) return false;
       if (effectiveCol !== 'ALL' && p.collegeId !== effectiveCol) return false;
       return inDateRange(p.createdAt);
     });
 
     const filteredMerit = state.meritLists.filter((m) => {
+      if (selectedSessionId !== 'ALL' && m.sessionId !== selectedSessionId) return false;
       if (effectiveUni !== 'ALL' && m.universityId !== effectiveUni) return false;
       if (effectiveCol !== 'ALL' && m.collegeId !== effectiveCol) return false;
       if (selectedCourse !== 'ALL' && m.courseId !== selectedCourse) return false;
@@ -206,6 +221,7 @@ export const ReportGeneratorView: React.FC = () => {
     });
 
     const filteredExams = state.examApplications.filter((e) => {
+      if (selectedSessionId !== 'ALL' && (e.sessionId ?? 'SES-2026-27') !== selectedSessionId) return false;
       if (effectiveUni !== 'ALL' && e.universityId !== effectiveUni) return false;
       if (effectiveCol !== 'ALL' && e.collegeId !== effectiveCol) return false;
       if (selectedCourse !== 'ALL' && e.courseId !== selectedCourse) return false;
@@ -221,27 +237,32 @@ export const ReportGeneratorView: React.FC = () => {
     switch (reportId) {
       case 'seat_matrix': {
         const rows = filteredCourses.map((c) => {
-          const vacant = Math.max(0, c.totalSeats - c.filledSeats);
-          const occ = c.totalSeats > 0 ? Math.round((c.filledSeats / c.totalSeats) * 100) : 0;
-          const estFee = c.filledSeats * c.admissionFee;
+          const seatInfo = getCourseSeatsForSession(c.id, targetSession);
+          const feeInfo = getCourseFeeForSession(c.id, targetSession);
+          const vacant = Math.max(0, seatInfo.totalSeats - c.filledSeats);
+          const occ = seatInfo.totalSeats > 0 ? Math.round((c.filledSeats / seatInfo.totalSeats) * 100) : 0;
+          const estFee = c.filledSeats * feeInfo.admissionFee;
           return {
             code: c.code,
             programme: `${c.name} (${c.level})`,
             institution: `${colMap.get(c.collegeId)?.name ?? c.collegeId} · ${uniMap.get(c.universityId)?.code ?? ''}`,
             subjects: c.subjects.slice(0, 3).join(', '),
-            totalSeats: c.totalSeats,
+            totalSeats: seatInfo.totalSeats,
             filledSeats: c.filledSeats,
             vacantSeats: vacant,
             occupancy: `${occ}%`,
-            fees: `App INR ${c.applicationFee} / Adm INR ${c.admissionFee.toLocaleString('en-IN')}`,
+            fees: `App INR ${feeInfo.applicationFee} / Adm INR ${feeInfo.admissionFee.toLocaleString('en-IN')} (${feeInfo.version})`,
             estCollection: `INR ${estFee.toLocaleString('en-IN')}`,
           };
         });
-        const totalIntake = filteredCourses.reduce((s, c) => s + c.totalSeats, 0);
-        const totalFilled = filteredCourses.reduce((s, c) => s + c.filledSeats, 0);
+        const totalIntake = rows.reduce((s, r) => s + Number(r.totalSeats), 0);
+        const totalFilled = rows.reduce((s, r) => s + Number(r.filledSeats), 0);
         const totalVacant = Math.max(0, totalIntake - totalFilled);
         const avgOcc = totalIntake > 0 ? Math.round((totalFilled / totalIntake) * 100) : 0;
-        const totalEst = filteredCourses.reduce((s, c) => s + c.filledSeats * c.admissionFee, 0);
+        const totalEst = filteredCourses.reduce(
+          (s, c) => s + c.filledSeats * getCourseFeeForSession(c.id, targetSession).admissionFee,
+          0
+        );
 
         return {
           columns: [
@@ -343,9 +364,12 @@ export const ReportGeneratorView: React.FC = () => {
       }
 
       case 'fee_reconciliation': {
-        const purposes: Array<'Application Fee' | 'Admission Fee' | 'Examination Fee' | 'Revaluation Fee'> = [
+        const purposes: Array<
+          'Application Fee' | 'Admission Fee' | 'Annual Promotion / Tuition Fee' | 'Examination Fee' | 'Revaluation Fee'
+        > = [
           'Application Fee',
           'Admission Fee',
+          'Annual Promotion / Tuition Fee',
           'Examination Fee',
           'Revaluation Fee',
         ];
@@ -419,7 +443,7 @@ export const ReportGeneratorView: React.FC = () => {
             programme: crs?.name ?? m.courseId,
             college: col?.name ?? m.collegeId,
             listType: `${m.listType} (${m.status})`,
-            publishedDate: m.publishedAt ? m.publishedAt.slice(0, 10) : 'Draft — Unpublished',
+            publishedDate: m.publishedAt ? formatDateDDMMYYYY(m.publishedAt) : 'Draft — Unpublished',
             cutoffGen: `${m.cutoffGeneral}%`,
             cutoffRes: `${m.cutoffReserved}%`,
             ranked: m.entries.length,
@@ -537,10 +561,10 @@ export const ReportGeneratorView: React.FC = () => {
           const critical = list.filter((g) => g.priority === 'Critical' || g.slaHoursRemaining <= 8).length;
           const avgSla =
             list.length > 0 ? Math.round(list.reduce((s, g) => s + g.slaHoursRemaining, 0) / list.length) : 0;
-          const nextDeadline = list
+          const earliestIso = list
             .map((g) => g.slaDeadline)
-            .sort()[0]
-            ?.slice(0, 10) ?? '—';
+            .sort()[0];
+          const nextDeadline = earliestIso ? formatDateDDMMYYYY(earliestIso) : '—';
           return {
             category: cat,
             queue: list[0]?.assignedQueue ?? 'Helpdesk Queue',
@@ -601,7 +625,7 @@ export const ReportGeneratorView: React.FC = () => {
             appId: a.id,
             student: `${a.studentName} (${a.studentId})`,
             abcAndCat: `${stu?.abcId ?? '—'} · ${a.category}`,
-            submittedDate: a.submittedAt.slice(0, 10),
+            submittedDate: formatDateDDMMYYYY(a.submittedAt),
             programme: `${crs?.name ?? '—'} (${col?.code ?? '—'})`,
             subjects: a.subjectsStudied.slice(0, 4).join(', '),
             marks: `${a.percentageMarks}%`,
@@ -652,6 +676,9 @@ export const ReportGeneratorView: React.FC = () => {
   }, [
     reportId,
     state,
+    selectedSessionId,
+    getCourseSeatsForSession,
+    getCourseFeeForSession,
     effectiveUni,
     effectiveCol,
     selectedCourse,
@@ -801,7 +828,25 @@ export const ReportGeneratorView: React.FC = () => {
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
+          <div>
+            <label className="block text-[11px] font-semibold text-[#475569] mb-1">Academic Year</label>
+            <select
+              value={selectedSessionId}
+              onChange={(e) => {
+                setSelectedSessionId(e.target.value);
+                setPage(1);
+              }}
+              className="w-full min-h-[38px] rounded border border-[#CBD5E1] px-2.5 py-1.5 bg-[#EEF4FA] font-mono font-semibold text-[#0F294A]"
+            >
+              {ACADEMIC_YEAR_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div>
             <label className="block text-[11px] font-semibold text-[#475569] mb-1">University</label>
             <select
@@ -909,13 +954,16 @@ export const ReportGeneratorView: React.FC = () => {
 
             <div className="text-xs font-mono text-right space-y-0.5 bg-white border border-[#E2E8F0] rounded p-3">
               <div className="font-bold text-[#0F294A]">Ref: {reportRefNo}</div>
+              <div className="text-[#C2571A] font-semibold">
+                Academic Year: {formatSessionShort(selectedSessionId)}
+              </div>
               <div className="text-[#475569]">Generated: {generatedTimestamp}</div>
               <div className="text-[#475569]">
                 Officer: {currentUser?.name ?? 'Authorized Officer'} ({currentUser ? ROLE_LABELS[currentUser.role].en : ''})
               </div>
               {(dateFrom || dateTo) && (
                 <div className="text-[#B45309] font-semibold">
-                  Window: {dateFrom || 'Start'} → {dateTo || 'Present'}
+                  Window: {dateFrom ? formatDateDDMMYYYY(dateFrom) : 'Start'} → {dateTo ? formatDateDDMMYYYY(dateTo) : 'Present'}
                 </div>
               )}
             </div>

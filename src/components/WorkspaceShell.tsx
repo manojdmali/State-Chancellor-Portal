@@ -47,6 +47,8 @@ import {
 } from './admin/GovernanceAndAnalyticsViews';
 import { DetailRoute, getDetailRouteLabel, InnerDetailPageRouter } from './InnerDetailPages';
 import { GlobalSearchModal } from './GlobalSearchModal';
+import { ACADEMIC_YEAR_OPTIONS } from '../data/annualLifecycleSeed';
+import { formatDateDDMMYYYY } from '../utils/dateFormat';
 
 interface NavItem {
   id: string;
@@ -286,6 +288,8 @@ export const WorkspaceShell: React.FC = () => {
     getVisibleNotifications,
     markNotificationRead,
     markAllNotificationsRead,
+    selectedSessionId,
+    setSelectedSessionId,
   } = usePortal();
   const role = currentUser?.role ?? 'student';
   const navGroups = ROLE_NAV_GROUPS[role];
@@ -665,13 +669,36 @@ export const WorkspaceShell: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            {/* Global Academic Year Selector */}
+            <label
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 rounded-md border border-[#CBD5E1] bg-[#EEF4FA]/80 hover:border-[#0F294A]/40 transition-colors"
+              title="Switch Active Academic Year"
+            >
+              <Calendar className="w-3.5 h-3.5 text-[#0F294A] shrink-0" />
+              <span className="hidden xl:inline text-[11px] font-semibold text-[#475569] uppercase tracking-wide">
+                AY
+              </span>
+              <select
+                aria-label="Global Academic Year Selector"
+                value={selectedSessionId}
+                onChange={(e) => setSelectedSessionId(e.target.value)}
+                className="bg-transparent text-xs font-mono font-bold text-[#0F294A] focus:outline-none cursor-pointer pr-1"
+              >
+                {ACADEMIC_YEAR_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
             {/* Global Search Trigger — Full bar on md+, crisp icon on mobile */}
             <button
               type="button"
               onClick={() => setSearchModalOpen(true)}
               aria-label="Global search (Ctrl+K)"
               title="Global Search (Ctrl+K)"
-              className="hidden md:inline-flex items-center justify-between gap-3 min-h-[38px] w-56 lg:w-64 px-3 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] hover:bg-white hover:border-[#0F294A]/40 text-xs text-[#64748B] transition-colors cursor-pointer"
+              className="hidden md:inline-flex items-center justify-between gap-3 min-h-[38px] w-48 lg:w-56 px-3 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] hover:bg-white hover:border-[#0F294A]/40 text-xs text-[#64748B] transition-colors cursor-pointer"
             >
               <span className="inline-flex items-center gap-2 truncate">
                 <Search className="w-3.5 h-3.5 text-[#0F294A] shrink-0" />
@@ -823,7 +850,7 @@ export const WorkspaceShell: React.FC = () => {
                         >
                           {item.priority} · {item.category}
                         </span>
-                        <span className="font-mono text-[#64748B]">{item.createdAt.slice(0, 10)}</span>
+                        <span className="font-mono text-[#64748B] tabular-nums">{formatDateDDMMYYYY(item.createdAt)}</span>
                       </div>
                       <div className="text-xs font-bold text-[#0F172A] leading-snug">{item.title}</div>
                       <p className="text-xs text-[#475569] leading-relaxed">{item.message}</p>
@@ -833,7 +860,7 @@ export const WorkspaceShell: React.FC = () => {
                           {item.dueDate && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FFFBEB] border border-[#F59E0B]/35 text-[#92400E] font-mono font-semibold">
                               <Calendar className="w-3 h-3 text-[#C2571A]" />
-                              {item.dueDate}
+                              {formatDateDDMMYYYY(item.dueDate)}
                             </span>
                           )}
                           {item.subjectOrCourse && (

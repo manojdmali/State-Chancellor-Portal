@@ -6,9 +6,12 @@ import {
   FileCheck2,
   Award,
   Link2,
-  Fingerprint,
+  Eye,
 } from 'lucide-react';
-import { CategoryCutoffMarks, CategorySeatMatrix, StudentProfile } from '../types/portal';
+import { CategoryCutoffMarks, CategorySeatMatrix, DigiLockerRecord, StudentProfile } from '../types/portal';
+import { StudentAvatar } from './StudentAvatar';
+import { DigiLockerCertificateModal } from './student/PrintableSlips';
+import { formatDateDDMMYYYY } from '../utils/dateFormat';
 
 interface InstitutionLogoProps {
   code: string;
@@ -161,6 +164,7 @@ export const ApaarIdentityCard: React.FC<ApaarIdentityCardProps> = ({
 }) => {
   const [apaarInput, setApaarInput] = useState(student.apaarId ?? '');
   const [syncing, setSyncing] = useState(false);
+  const [previewRecord, setPreviewRecord] = useState<DigiLockerRecord | null>(null);
 
   const apaarDisplay = student.apaarId ?? 'Pending Generation';
   const docs = student.digiLockerDocs ?? [];
@@ -188,9 +192,7 @@ export const ApaarIdentityCard: React.FC<ApaarIdentityCardProps> = ({
         {/* Header Row */}
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-3 border-b border-[#E2E8F0]">
           <div className="flex items-start gap-3">
-            <div className="w-11 h-11 rounded-lg bg-[#0F294A] text-white flex items-center justify-center shrink-0">
-              <Fingerprint className="w-6 h-6" />
-            </div>
+            <StudentAvatar student={student} size="md" shape="rounded" />
             <div>
               <div className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[#C2571A]">
                 One Nation, One Student ID · Automated Permanent Academic Account Registry
@@ -225,8 +227,8 @@ export const ApaarIdentityCard: React.FC<ApaarIdentityCardProps> = ({
             <div className="text-base sm:text-lg font-mono font-extrabold tracking-wider text-[#0F294A] mt-0.5 tabular-nums">
               {apaarDisplay}
             </div>
-            <div className="text-[10px] text-[#475569] mt-0.5">
-              Consent: {student.apaarConsentDate ?? '2026-06-05'}
+            <div className="text-[10px] font-mono text-[#475569] mt-0.5">
+              Consent: {formatDateDDMMYYYY(student.apaarConsentDate ?? '2026-06-05')}
             </div>
           </div>
 
@@ -313,7 +315,16 @@ export const ApaarIdentityCard: React.FC<ApaarIdentityCardProps> = ({
               {docs.map((doc) => (
                 <div
                   key={doc.id}
-                  className="rounded-lg border border-[#E2E8F0] bg-white p-3 flex items-start justify-between gap-3 hover:border-[#94A3B8] transition-colors"
+                  onClick={() => setPreviewRecord(doc)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setPreviewRecord(doc);
+                    }
+                  }}
+                  className="rounded-lg border border-[#E2E8F0] bg-white p-3 flex items-start justify-between gap-3 hover:border-[#0F294A]/40 hover:bg-[#F8FBFF] transition-colors cursor-pointer"
                 >
                   <div className="flex items-start gap-2.5 min-w-0">
                     <div className="w-8 h-8 rounded-md bg-[#F0FDF4] text-[#15803D] border border-[#BBF7D0] flex items-center justify-center shrink-0 mt-0.5">
@@ -323,26 +334,43 @@ export const ApaarIdentityCard: React.FC<ApaarIdentityCardProps> = ({
                       <div className="text-xs font-bold text-[#0F172A] flex items-center gap-1.5 flex-wrap">
                         <span>{doc.docType}</span>
                         {doc.creditsAwarded ? (
-                          <span className="text-[10px] font-mono font-semibold text-[#0F766E] bg-[#F0FDFA] border border-[#99F6E4] px-1.5 py-0.5 rounded">
-                            +{doc.creditsAwarded} ABC Cr
+                          <span className="text-[10px] font-mono font-semibold text-[#0F766E]">
+                            · +{doc.creditsAwarded} ABC Cr
                           </span>
                         ) : null}
                       </div>
                       <div className="text-[11px] text-[#475569] truncate">{doc.issuer}</div>
-                      <div className="text-[10px] font-mono text-[#64748B] mt-0.5 truncate">
-                        URI: {doc.uri} · Issued {doc.issuedOn}
+                      <div className="text-[10px] font-mono text-[#64748B] mt-0.5 truncate tabular-nums">
+                        URI: {doc.uri} · Issued {formatDateDDMMYYYY(doc.issuedOn)}
                       </div>
                     </div>
                   </div>
-                  <span className="text-[10px] font-semibold text-[#15803D] shrink-0">
-                    Verified
-                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPreviewRecord(doc);
+                    }}
+                    title={`View Official ${doc.docType}`}
+                    aria-label={`View Official ${doc.docType}`}
+                    className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#0F294A]/20 bg-[#EEF4FA] text-[#0F294A] hover:bg-[#0F294A] hover:text-white transition-colors shrink-0 cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               ))}
             </div>
           )}
         </div>
       </div>
+
+      {previewRecord && (
+        <DigiLockerCertificateModal
+          record={previewRecord}
+          student={student}
+          onClose={() => setPreviewRecord(null)}
+        />
+      )}
     </div>
   );
 };

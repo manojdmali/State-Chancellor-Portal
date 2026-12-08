@@ -28,14 +28,24 @@ import {
 import { PaginationBar } from '../PaginationBar';
 import { DetailRoute } from '../InnerDetailPages';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../../utils/dateFormat';
+import { StudentAvatar } from '../StudentAvatar';
+import { ACADEMIC_YEAR_OPTIONS, formatSessionShort } from '../../data/annualLifecycleSeed';
 
 interface DetailNavProps {
   onOpenDetail?: (route: DetailRoute) => void;
 }
 
 export const FinanceOfficerView: React.FC<DetailNavProps> = ({ onOpenDetail }) => {
-  const { state, currentUser, reconcilePayment, bulkReconcilePayments, simulateDuplicateCallback, processRefundRequest } =
-    usePortal();
+  const {
+    state,
+    currentUser,
+    reconcilePayment,
+    bulkReconcilePayments,
+    simulateDuplicateCallback,
+    processRefundRequest,
+    selectedSessionId,
+    setSelectedSessionId,
+  } = usePortal();
   const [statusFilter, setStatusFilter] = useState<'All' | 'Verified' | 'Pending' | 'Failed' | 'Refunded'>('All');
   const [search, setSearch] = useState('');
   const [selectedPayIds, setSelectedPayIds] = useState<Set<string>>(new Set());
@@ -44,14 +54,34 @@ export const FinanceOfficerView: React.FC<DetailNavProps> = ({ onOpenDetail }) =
   const [refundPage, setRefundPage] = useState(1);
   const refundPageSize = 5;
 
-  // Strict Multi-Tenant Scope Enforcement (SRS TC-010)
+  useEffect(() => {
+    setSelectedPayIds(new Set());
+    setPage(1);
+    setRefundPage(1);
+  }, [selectedSessionId]);
+
+  const studentById = useMemo(() => new Map(state.students.map((s) => [s.id, s])), [state.students]);
+
+  // Strict Multi-Tenant + Academic Year Scope Enforcement (SRS TC-010)
   const scopedPayments = useMemo(() => {
     return state.payments.filter((p) => {
+      if (selectedSessionId !== 'ALL' && (p.sessionId ?? 'SES-2026-27') !== selectedSessionId) return false;
       if (currentUser?.collegeId && p.collegeId !== currentUser.collegeId) return false;
       if (currentUser?.universityId && p.universityId !== currentUser.universityId) return false;
       return true;
     });
-  }, [state.payments, currentUser]);
+  }, [state.payments, currentUser, selectedSessionId]);
+
+  const activeFeeSchedules = useMemo(() => {
+    const targetSession = selectedSessionId === 'ALL' ? 'SES-2026-27' : selectedSessionId;
+    return (state.feeSchedules ?? []).filter((f) => {
+      if (f.sessionId !== targetSession) return false;
+      const crs = state.courses.find((c) => c.id === f.courseId);
+      if (currentUser?.collegeId && crs?.collegeId !== currentUser.collegeId) return false;
+      if (currentUser?.universityId && crs?.universityId !== currentUser.universityId) return false;
+      return true;
+    });
+  }, [state.feeSchedules, state.courses, currentUser, selectedSessionId]);
 
   const scopedPaymentIdSet = useMemo(() => new Set(scopedPayments.map((p) => p.id)), [scopedPayments]);
 
@@ -97,11 +127,25 @@ export const FinanceOfficerView: React.FC<DetailNavProps> = ({ onOpenDetail }) =
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-[#0F294A]">Finance Officer — Fee Reconciliation, Idempotency & Refunds</h2>
-        <p className="text-xs text-[#475569] mt-0.5">
-          Server-verified payment ledger, duplicate callback protection (SRS TC-006), and student refund approvals.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-[#0F294A]">Finance Officer — Fee Reconciliation, Idempotency & Refunds</h2>
+          <p className="text-xs text-[#475569] mt-0.5">
+            Server-verified payment ledger, rate-locked annual fee versions, duplicate callback protection (SRS TC-006), and student refund approvals.
+          </p>
+        </div>
+        <select
+          value={selectedSessionId}
+          onChange={(e) => setSelectedSessionId(e.target.value)}
+          aria-label="Filter fee ledger by Academic Year"
+          className="rounded-md border border-[#CBD5E1] bg-[#EEF4FA] px-3 py-2 text-xs font-mono font-semibold text-[#0F294A]"
+        >
+          {ACADEMIC_YEAR_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id}>
+              AY {opt.label}
+            </option>
+          ))}
+        </select>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -242,17 +286,32 @@ export const FinanceOfficerView: React.FC<DetailNavProps> = ({ onOpenDetail }) =
                     </div>
                   </td>
                   <td className="py-3.5 px-4">
-                    <button
-                      type="button"
-                      onClick={() => onOpenDetail?.({ type: 'student', studentId: pay.studentId })}
-                      className="font-semibold text-[13px] text-[#0F172A] hover:text-[#C2571A] hover:underline cursor-pointer text-left"
-                    >
-                      {pay.studentName}
-                    </button>
-                    <div className="text-[11px] text-[#64748B] mt-0.5">{pay.purpose} · {pay.method}</div>
+                    <div className="flex items-center gap-2">
+                      <StudentAvatar student={studentById.get(pay.studentId)} fallbackName={pay.studentName} size="xs" />
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => onOpenDetail?.({ type: 'student', studentId: pay.studentId })}
+                          className="font-semibold text-[13px] text-[#0F172A] hover:text-[#C2571A] hover:underline cursor-pointer text-left"
+                        >
+                          {pay.studentName}
+                        </button>
+                        <div className="text-[11px] text-[#64748B] mt-0.5">
+                          {pay.purpose} · {pay.method}
+                          {pay.feeVersion && (
+                            <span className="ml-1.5 font-mono text-[#0F294A] font-semibold">
+                              · {pay.feeVersion} (Rate Locked)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
                   </td>
                   <td className="py-3.5 px-4 text-right font-mono tabular-nums font-bold text-[#166534]">
-                    INR {pay.amount.toLocaleString('en-IN')}
+                    <div>INR {pay.amount.toLocaleString('en-IN')}</div>
+                    <div className="text-[10px] font-normal text-[#64748B]">
+                      AY {formatSessionShort(pay.sessionId ?? 'SES-2026-27')}
+                    </div>
                   </td>
                   <td className="py-3.5 px-4 text-right font-mono tabular-nums">{pay.duplicateAttemptsBlocked}</td>
                   <td className="py-3.5 px-4"><StatusText status={pay.status} /></td>
@@ -368,6 +427,59 @@ export const FinanceOfficerView: React.FC<DetailNavProps> = ({ onOpenDetail }) =
           itemLabel="refund requests"
         />
       </div>
+
+      {/* Year-Wise Versioned Fee Schedule Quick Reference */}
+      {activeFeeSchedules.length > 0 && (
+        <div className="rounded-lg border border-[#E2E8F0] bg-white overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#0F294A]">
+                Active Annual Fee Schedule Reference · AY{' '}
+                {formatSessionShort(selectedSessionId === 'ALL' ? 'SES-2026-27' : selectedSessionId)}
+              </h3>
+              <p className="text-[11px] text-[#64748B]">
+                Past payments remain permanently rate-locked to their original academic year schedule version.
+              </p>
+            </div>
+            <span className="font-mono text-xs font-semibold text-[#0F294A]">
+              {activeFeeSchedules.length} Programmes Configured
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#E2E8F0] text-[#64748B] bg-white">
+                  <th className="py-2.5 px-4 font-semibold">Programme</th>
+                  <th className="py-2.5 px-4 font-semibold">Version</th>
+                  <th className="py-2.5 px-4 font-semibold text-right">App Fee</th>
+                  <th className="py-2.5 px-4 font-semibold text-right">Tuition</th>
+                  <th className="py-2.5 px-4 font-semibold text-right">Admission</th>
+                  <th className="py-2.5 px-4 font-semibold text-right">Exam</th>
+                  <th className="py-2.5 px-4 font-semibold text-right">Dev. Fee</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0]">
+                {activeFeeSchedules.slice(0, 6).map((fs) => {
+                  const crs = state.courses.find((c) => c.id === fs.courseId);
+                  return (
+                    <tr key={fs.id} className="hover:bg-[#F8FAFC]">
+                      <td className="py-2.5 px-4 font-semibold text-[#0F172A]">{crs?.name ?? fs.courseId}</td>
+                      <td className="py-2.5 px-4 font-mono text-[#0F294A] font-semibold">{fs.version}</td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">INR {fs.applicationFee.toLocaleString('en-IN')}</td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">INR {fs.tuitionFee.toLocaleString('en-IN')}</td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-[#15803D]">
+                        INR {fs.admissionFee.toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">INR {fs.examFee.toLocaleString('en-IN')}</td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">INR {fs.developmentFee.toLocaleString('en-IN')}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

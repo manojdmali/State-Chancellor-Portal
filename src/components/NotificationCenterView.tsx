@@ -18,6 +18,7 @@ import {
 import { usePortal } from '../context/PortalContext';
 import { PortalNotification } from '../types/portal';
 import { PaginationBar } from './PaginationBar';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../utils/dateFormat';
 
 interface NotificationCenterViewProps {
   onNavigate?: (navId: string) => void;
@@ -282,7 +283,7 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({ 
                 >
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <span className="font-mono font-semibold text-[#0F294A] tabular-nums">
-                      {item.dueDate ? `Date: ${item.dueDate}` : item.createdAt.slice(0, 10)}
+                      {item.dueDate ? `Date: ${formatDateDDMMYYYY(item.dueDate)}` : formatDateDDMMYYYY(item.createdAt)}
                     </span>
                     {!isRead && <span className="font-bold text-[#C2571A] uppercase text-[10px]">New</span>}
                   </div>
@@ -365,7 +366,7 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({ 
                     >
                       {item.category}
                     </span>
-                    <span className="font-mono text-[#64748B]">{item.createdAt.slice(0, 10)}</span>
+                    <span className="font-mono text-[#64748B] tabular-nums">{formatDateDDMMYYYY(item.createdAt)}</span>
                   </div>
                   <div className="text-xs font-bold text-[#0F172A] leading-snug line-clamp-2">
                     {item.title}
@@ -495,7 +496,7 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({ 
                       )}
                       <span className="text-[#CBD5E1]">·</span>
                       <span className="font-mono text-[#64748B] tabular-nums">
-                        {item.createdAt.slice(0, 16).replace('T', ' ')} UTC
+                        {formatDateTimeDDMMYYYY(item.createdAt)}
                       </span>
                       {!isRead && (
                         <>
@@ -516,7 +517,7 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({ 
                             <Calendar className="w-3.5 h-3.5 text-[#C2571A] shrink-0" />
                             <div className="min-w-0">
                               <div className="text-[10px] uppercase tracking-wide text-[#B45309]">Important Date</div>
-                              <div className="font-mono font-bold tabular-nums">{item.dueDate}</div>
+                              <div className="font-mono font-bold tabular-nums">{formatDateDDMMYYYY(item.dueDate)}</div>
                             </div>
                           </div>
                         )}

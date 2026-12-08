@@ -30,6 +30,9 @@ import {
   XCircle,
   RefreshCw,
   Shield,
+  ArrowUpRight,
+  Megaphone,
+  Lock,
 } from 'lucide-react';
 import { usePortal } from '../../context/PortalContext';
 import { StatusText } from '../StatusText';
@@ -37,13 +40,16 @@ import { ModalDialog } from '../ModalDialog';
 import { PaginationBar } from '../PaginationBar';
 import { KeyDetailHighlights } from '../KeyDetailHighlights';
 import { ApaarIdentityCard } from '../InstitutionCrestAndApaar';
+import { StudentAvatar } from '../StudentAvatar';
 import { evaluateStudentEligibility, resolveEligibilityRule } from '../../utils/eligibilityValidator';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../../utils/dateFormat';
+import { formatSessionShort } from '../../data/annualLifecycleSeed';
 import {
   AdaptiveCollectionBar,
   CollectionViewPref,
   resolveCollectionView,
 } from './AdaptiveCollectionBar';
-import { AdmitCardModal, ReceiptModal, RegistrationSlipModal } from './PrintableSlips';
+import { AdmitCardModal, MarksheetModal, ReceiptModal, RegistrationSlipModal } from './PrintableSlips';
 import {
   AdmissionApplication,
   ApplicationPreference,
@@ -67,6 +73,7 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
   const {
     state,
     currentUser,
+    selectedSessionId,
     syncStudentApaarDigiLocker,
     updateStudentProfile,
     resetAccountPassword,
@@ -78,6 +85,7 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
     submitRevaluationRequest,
     createRefundRequest,
     createGrievanceTicket,
+    payPromotionFee,
     getVisibleNotifications,
     notify,
   } = usePortal();
@@ -87,24 +95,62 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
     [state.students, currentUser]
   );
 
-  const myApplications = useMemo(
+  const allMyApplications = useMemo(
     () => state.applications.filter((a) => a.studentId === studentProfile.id),
     [state.applications, studentProfile.id]
   );
 
+  const myApplications = useMemo(
+    () =>
+      selectedSessionId === 'ALL'
+        ? allMyApplications
+        : allMyApplications.filter((a) => a.sessionId === selectedSessionId),
+    [allMyApplications, selectedSessionId]
+  );
+
   const myRegistrations = useMemo(
-    () => state.registrations.filter((r) => r.studentId === studentProfile.id),
-    [state.registrations, studentProfile.id]
+    () =>
+      state.registrations.filter(
+        (r) =>
+          r.studentId === studentProfile.id &&
+          (selectedSessionId === 'ALL' || r.sessionId === selectedSessionId)
+      ),
+    [state.registrations, studentProfile.id, selectedSessionId]
   );
 
   const myPayments = useMemo(
-    () => state.payments.filter((p) => p.studentId === studentProfile.id),
-    [state.payments, studentProfile.id]
+    () =>
+      state.payments.filter(
+        (p) =>
+          p.studentId === studentProfile.id &&
+          (selectedSessionId === 'ALL' || (p.sessionId ?? 'SES-2026-27') === selectedSessionId)
+      ),
+    [state.payments, studentProfile.id, selectedSessionId]
   );
 
   const myExamApps = useMemo(
-    () => state.examApplications.filter((e) => e.studentId === studentProfile.id),
-    [state.examApplications, studentProfile.id]
+    () =>
+      state.examApplications.filter(
+        (e) =>
+          e.studentId === studentProfile.id &&
+          (selectedSessionId === 'ALL' || (e.sessionId ?? 'SES-2026-27') === selectedSessionId)
+      ),
+    [state.examApplications, studentProfile.id, selectedSessionId]
+  );
+
+  const myProgressions = useMemo(
+    () => state.progressions.filter((p) => p.studentId === studentProfile.id),
+    [state.progressions, studentProfile.id]
+  );
+
+  const studentYearNotices = useMemo(
+    () =>
+      state.notices.filter((n) => {
+        const audienceMatch = !n.targetAudience || n.targetAudience === 'All' || n.targetAudience === 'Students' || n.targetAudience === 'Exam Cell';
+        const sessionMatch = selectedSessionId === 'ALL' || (n.sessionId ?? 'SES-2026-27') === selectedSessionId;
+        return audienceMatch && sessionMatch;
+      }),
+    [state.notices, selectedSessionId]
   );
 
   const myGrievances = useMemo(
@@ -115,8 +161,16 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
   // Printable & Detail Modals
   const [printReg, setPrintReg] = useState<StudentRegistration | null>(null);
   const [printAdmit, setPrintAdmit] = useState<ExamApplication | null>(null);
+  const [printMarksheet, setPrintMarksheet] = useState<ExamApplication | null>(null);
   const [printReceipt, setPrintReceipt] = useState<PaymentTransaction | null>(null);
   const [inspectApp, setInspectApp] = useState<AdmissionApplication | null>(null);
+
+  useEffect(() => {
+    setAppPage(1);
+    setExamPage(1);
+    setPayPage(1);
+    setInspectApp(null);
+  }, [selectedSessionId]);
 
   // Rejected Document Re-upload Modal State
   const [reuploadTarget, setReuploadTarget] = useState<{ appId: string; doc: UploadedDocument } | null>(null);
@@ -691,15 +745,26 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
           <div className="rounded-lg border border-[#E2E8F0] bg-white overflow-hidden">
             <div className="p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#E2E8F0]">
               <div className="flex items-start gap-3.5 min-w-0">
-                <div className="w-11 h-11 rounded-lg bg-[#0F294A] text-white flex items-center justify-center shrink-0">
-                  <GraduationCap className="w-5 h-5" />
-                </div>
+                <StudentAvatar
+                  student={studentProfile}
+                  applications={allMyApplications}
+                  size="xl"
+                  shape="rounded"
+                />
                 <div className="min-w-0">
-                  <h2 className="text-lg sm:text-xl font-bold text-[#0F294A] truncate">
-                    Welcome, {studentProfile.fullName}
-                  </h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-lg sm:text-xl font-bold text-[#0F294A] truncate">
+                      Welcome, {studentProfile.fullName}
+                    </h2>
+                    <span className="text-[11px] font-mono font-semibold text-[#0F766E]">
+                      · {studentProfile.currentYearOrSemester ?? 'Semester I'} ({studentProfile.cohortType ?? 'Fresh Intake'})
+                    </span>
+                  </div>
                   <p className="text-xs text-[#475569] mt-0.5 font-mono tabular-nums break-words">
                     APAAR ID: <strong className="text-[#0F294A]">{studentProfile.apaarId ?? 'Pending'}</strong> · ABC {studentProfile.abcId} ({studentProfile.abcCreditsEarned ?? 0} Credits) · DigiLocker {studentProfile.digiLockerLinked ? 'Linked' : 'Pending'} · {studentProfile.category}
+                  </p>
+                  <p className="text-[11px] font-mono text-[#64748B] mt-0.5">
+                    Viewing Academic Year: <strong className="text-[#0F294A]">{formatSessionShort(selectedSessionId)}</strong>
                   </p>
                 </div>
               </div>
@@ -730,6 +795,16 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                   >
                     <BookOpen className="w-3.5 h-3.5 text-[#C2571A]" />
                     <span>Admit Card</span>
+                  </button>
+                )}
+                {myExamApps.find((e) => e.publishedScore) && (
+                  <button
+                    type="button"
+                    onClick={() => setPrintMarksheet(myExamApps.find((e) => e.publishedScore) ?? null)}
+                    className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#0F766E] border border-[#99F6E4] bg-[#F0FDFA] rounded-md hover:bg-[#CCFBF1] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Award className="w-3.5 h-3.5" />
+                    <span>Marksheet</span>
                   </button>
                 )}
               </div>
@@ -839,7 +914,7 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                 </span>
                 {nextImportantDateNotif?.dueDate && (
                   <span className="font-mono text-xs font-bold text-[#92400E] tabular-nums">
-                    Due {nextImportantDateNotif.dueDate}
+                    Due {formatDateDDMMYYYY(nextImportantDateNotif.dueDate)}
                   </span>
                 )}
               </div>
@@ -972,11 +1047,130 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
             </button>
           </div>
 
+          {/* Annual Progression & Promotion Fee Settlement (for Promoted Senior Students) */}
+          {myProgressions.length > 0 && (
+            <div className="rounded-lg border border-[#15803D]/30 bg-white overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[#E2E8F0] bg-[#F0FDF4]/60 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[#14532D]">
+                  <ArrowUpRight className="w-4 h-4 text-[#15803D]" />
+                  <span>Annual Academic Progression &amp; Promotion Fee Status</span>
+                </div>
+                <span className="text-[11px] font-mono text-[#166534]">
+                  Historical records preserved · New session fee schedule applied
+                </span>
+              </div>
+              <div className="divide-y divide-[#E2E8F0]">
+                {myProgressions.map((prog) => {
+                  const crs = state.courses.find((c) => c.id === prog.courseId);
+                  return (
+                    <div
+                      key={prog.id}
+                      className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-mono font-bold text-[#0F294A]">{prog.id}</span>
+                          <span className="text-[#CBD5E1]">·</span>
+                          <span className="font-semibold text-[#0F172A]">
+                            {prog.fromSemester} → {prog.toSemester}
+                          </span>
+                          <span className="text-[#CBD5E1]">·</span>
+                          <span className="font-mono text-[#0F766E] font-semibold">
+                            AY {formatSessionShort(prog.fromSessionId)} → AY {formatSessionShort(prog.toSessionId)}
+                          </span>
+                        </div>
+                        <div className="text-xs text-[#475569]">
+                          {crs?.name ?? prog.courseId} · Promoted on{' '}
+                          <span className="font-mono tabular-nums">{formatDateDDMMYYYY(prog.promotedAt)}</span> by{' '}
+                          {prog.promotedBy}
+                        </div>
+                        <div className="text-[11px] font-mono text-[#64748B]">
+                          Annual Promotion / Tuition Fee: <strong className="text-[#0F294A]">INR {prog.feeDemandAmount.toLocaleString('en-IN')}</strong> ·
+                          Schedule <strong className="text-[#0F766E]">{prog.feeVersion ?? 'Standard'}</strong> · Status:{' '}
+                          <strong className={prog.feePaymentStatus === 'Verified' ? 'text-[#15803D]' : 'text-[#B45309]'}>
+                            {prog.feePaymentStatus}
+                          </strong>
+                        </div>
+                      </div>
+                      {prog.feePaymentStatus === 'Pending' ? (
+                        <button
+                          type="button"
+                          onClick={() => payPromotionFee(prog.id, 'UPI')}
+                          className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#15803D] rounded-md hover:bg-[#166534] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <CreditCard className="w-3.5 h-3.5" />
+                          <span>Pay Promotion Fee (INR {prog.feeDemandAmount.toLocaleString('en-IN')})</span>
+                        </button>
+                      ) : (
+                        <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#15803D] shrink-0">
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>Promotion Fee Verified</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Academic Year Notices & Circulars Board */}
+          {studentYearNotices.length > 0 && (
+            <div className="rounded-lg border border-[#E2E8F0] bg-white overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[#0F294A]">
+                  <Megaphone className="w-4 h-4 text-[#C2571A]" />
+                  <span>Academic Year Circulars &amp; Official Notices ({formatSessionShort(selectedSessionId)})</span>
+                </div>
+                <span className="text-[11px] font-mono tabular-nums text-[#64748B]">
+                  {studentYearNotices.length} active notice{studentYearNotices.length === 1 ? '' : 's'}
+                </span>
+              </div>
+              <div className="divide-y divide-[#E2E8F0]">
+                {studentYearNotices.slice(0, 4).map((notice) => (
+                  <div key={notice.id} className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                        <span
+                          className={`font-bold uppercase ${
+                            notice.priority === 'Urgent'
+                              ? 'text-[#B91C1C]'
+                              : notice.priority === 'Important'
+                                ? 'text-[#C2571A]'
+                                : 'text-[#0F766E]'
+                          }`}
+                        >
+                          {notice.priority ?? 'Standard'}
+                        </span>
+                        <span className="text-[#CBD5E1]">·</span>
+                        <span className="font-semibold text-[#0F294A]">{notice.category}</span>
+                        <span className="text-[#CBD5E1]">·</span>
+                        <span className="text-[#475569]">Audience: {notice.targetAudience ?? 'All'}</span>
+                        <span className="text-[#CBD5E1]">·</span>
+                        <span className="text-[#64748B]">AY {formatSessionShort(notice.sessionId ?? 'SES-2026-27')}</span>
+                      </div>
+                      <h4 className="text-xs sm:text-sm font-bold text-[#0F172A] leading-snug">{notice.title}</h4>
+                      <p className="text-xs text-[#475569] leading-relaxed">{notice.summary}</p>
+                    </div>
+                    <div className="shrink-0 sm:text-right text-[11px] font-mono tabular-nums space-y-0.5 text-[#475569]">
+                      <div>Published: {formatDateDDMMYYYY(notice.publishedAt)}</div>
+                      {notice.dueDate && (
+                        <div className="font-semibold text-[#C2571A]">
+                          Deadline: {formatDateDDMMYYYY(notice.dueDate)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Adaptive My Admission Applications Section (Cards when <= 4, Paginated Table when > 4) */}
           <div className="rounded-lg border border-[#E2E8F0] bg-white overflow-hidden">
             <AdaptiveCollectionBar
               title="My Admission Applications & Correction Window"
-              subtitle="Session 2026–27 · Auto switches between Card View and Data Table based on volume"
+              subtitle={`Academic Year ${formatSessionShort(selectedSessionId)} · Auto switches between Card View and Data Table based on volume`}
               totalCount={myApplications.length}
               filteredCount={filteredApplications.length}
               viewPref={appViewPref}
@@ -1064,7 +1258,7 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                               <div className="flex items-center gap-2 text-xs text-[#64748B] font-mono tabular-nums">
                                 <span className="font-semibold text-[#0F294A]">{app.id}</span>
                                 <span aria-hidden="true">·</span>
-                                <span>{app.submittedAt.slice(0, 10)}</span>
+                                <span>{formatDateDDMMYYYY(app.submittedAt)}</span>
                               </div>
                               <h4 className="text-sm sm:text-base font-bold text-[#0F172A] mt-1 leading-snug">
                                 {crs?.name ?? 'Programme Application'}
@@ -1107,7 +1301,7 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FFFBEB] border border-[#F59E0B]/35 text-[#92400E] font-mono font-semibold">
                               <Calendar className="w-3 h-3 text-[#C2571A]" />
-                              Submitted {app.submittedAt.slice(0, 10)}
+                              Submitted {formatDateDDMMYYYY(app.submittedAt)}
                             </span>
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EEF4FA] border border-[#0F294A]/15 text-[#0F294A] font-medium">
                               <BookOpen className="w-3 h-3 shrink-0" />
@@ -1933,7 +2127,7 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                         </div>
                         <div className="text-sm font-semibold text-[#0F172A]">{crs?.name}</div>
                         <div className="text-xs text-[#475569]">
-                          {col?.name} · Issued {reg.issuedAt.slice(0, 10)} · Approved by {reg.approvedBy}
+                          {col?.name} · Issued {formatDateDDMMYYYY(reg.issuedAt)} · Approved by {reg.approvedBy}
                         </div>
                       </div>
                       <button
@@ -2315,6 +2509,16 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                               <span>Admit Card</span>
                             </button>
                           )}
+                          {ex.publishedScore && (
+                            <button
+                              type="button"
+                              onClick={() => setPrintMarksheet(ex)}
+                              className="flex-1 sm:flex-initial min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0F766E] rounded-md hover:bg-[#115E59] cursor-pointer whitespace-nowrap"
+                            >
+                              <Award className="w-3.5 h-3.5" />
+                              <span>Official Marksheet</span>
+                            </button>
+                          )}
                           {ex.publishedScore && !ex.revaluationRequest && (
                             <button
                               type="button"
@@ -2378,6 +2582,16 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                               >
                                 <Printer className="w-3 h-3" />
                                 <span>Admit</span>
+                              </button>
+                            )}
+                            {ex.publishedScore && (
+                              <button
+                                type="button"
+                                onClick={() => setPrintMarksheet(ex)}
+                                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#0F766E] border border-[#99F6E4] bg-[#F0FDFA] rounded hover:bg-[#CCFBF1] cursor-pointer"
+                              >
+                                <Award className="w-3 h-3" />
+                                <span>Marksheet</span>
                               </button>
                             )}
                             {ex.publishedScore && !ex.revaluationRequest && (
@@ -2541,9 +2755,18 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] font-mono">
-                        <Calendar className="w-3.5 h-3.5 shrink-0" />
-                        <span>Recorded {pay.createdAt.slice(0, 16).replace('T', ' ')} UTC</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B] font-mono tabular-nums">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Calendar className="w-3.5 h-3.5 shrink-0" />
+                          <span>Recorded {formatDateTimeDDMMYYYY(pay.createdAt)}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[#0F766E] font-semibold">
+                          <Lock className="w-3 h-3 shrink-0" />
+                          <span>
+                            AY {formatSessionShort(pay.sessionId ?? 'SES-2026-27')}
+                            {pay.feeVersion ? ` · Rate-Locked ${pay.feeVersion}` : ''}
+                          </span>
+                        </span>
                       </div>
                     </div>
 
@@ -2593,9 +2816,16 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                       <td className="py-3 px-4 font-mono text-xs font-semibold text-[#0F294A] whitespace-nowrap">
                         {pay.id}
                       </td>
-                      <td className="py-3 px-4 text-xs text-[#0F172A]">{pay.purpose}</td>
+                      <td className="py-3 px-4 text-xs text-[#0F172A]">
+                        <div>{pay.purpose}</div>
+                        <div className="text-[11px] font-mono text-[#0F766E]">
+                          AY {formatSessionShort(pay.sessionId ?? 'SES-2026-27')}
+                          {pay.feeVersion ? ` · Rate-Locked ${pay.feeVersion}` : ''}
+                        </div>
+                      </td>
                       <td className="py-3 px-4 font-mono text-xs text-[#64748B] whitespace-nowrap">
-                        {pay.gatewayRef}
+                        <div>{pay.gatewayRef}</div>
+                        <div className="text-[10px]">{formatDateDDMMYYYY(pay.createdAt)}</div>
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
                         INR {pay.amount.toLocaleString('en-IN')}
@@ -2918,16 +3148,22 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
 
           <div className="rounded-lg border border-[#E2E8F0] bg-white p-5 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[#E2E8F0]">
-              <div className="flex items-start gap-3">
-                <div className="w-11 h-11 rounded-md bg-[#0F294A] text-white flex items-center justify-center shrink-0">
-                  <UserCheck className="w-5 h-5" />
-                </div>
+              <div className="flex items-start gap-3.5">
+                <StudentAvatar
+                  student={studentProfile}
+                  applications={allMyApplications}
+                  size="xl"
+                  shape="rounded"
+                />
                 <div>
                   <h2 className="text-lg font-bold text-[#0F294A]">
                     Student Personal, Address &amp; Academic Profile
                   </h2>
                   <p className="text-xs text-[#475569] mt-0.5 font-mono tabular-nums">
                     APAAR: {studentProfile.apaarId ?? 'Pending'} · ID: {studentProfile.id} · ABC: {studentProfile.abcId} · Aadhaar: XXXX-XXXX-{studentProfile.aadhaarLast4}
+                  </p>
+                  <p className="text-[11px] font-mono text-[#0F766E] mt-0.5 font-semibold">
+                    Academic Standing: {studentProfile.currentYearOrSemester ?? 'Semester I'} · {studentProfile.cohortType ?? 'Fresh Intake'} · Session {formatSessionShort(studentProfile.currentSessionId ?? 'SES-2026-27')}
                   </p>
                 </div>
               </div>
@@ -2941,9 +3177,9 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                   <StatusText status={currentUser?.otpVerified === false ? 'Pending' : 'Verified'} />
                 </div>
                 <div className="text-right pl-3 border-l border-[#E2E8F0]">
-                  <div className="text-[11px] text-[#64748B]">Last Login (UTC)</div>
-                  <div className="font-mono font-semibold text-[#0F172A]">
-                    {(currentUser?.lastLogin ?? '2026-12-06T09:15:00Z').slice(0, 16).replace('T', ' ')}
+                  <div className="text-[11px] text-[#64748B]">Last Login</div>
+                  <div className="font-mono font-semibold text-[#0F172A] tabular-nums">
+                    {formatDateTimeDDMMYYYY(currentUser?.lastLogin ?? '2026-12-06T09:15:00Z')}
                   </div>
                 </div>
               </div>
@@ -3308,7 +3544,7 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
       {liveInspectApp && (
         <ModalDialog
           title={`Application Details — ${liveInspectApp.id}`}
-          subtitle={`Submitted ${liveInspectApp.submittedAt.slice(0, 10)} · Session ${liveInspectApp.sessionId}`}
+          subtitle={`Submitted ${formatDateDDMMYYYY(liveInspectApp.submittedAt)} · AY ${formatSessionShort(liveInspectApp.sessionId)}`}
           onClose={() => setInspectApp(null)}
           maxWidthClass="max-w-2xl"
           closeLabel="Close"
@@ -3352,8 +3588,8 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                 <KeyDetailHighlights
                   compact
                   dateLabel="Submission Date"
-                  dateValue={liveInspectApp.submittedAt.slice(0, 10)}
-                  deadlineValue="2026-12-20"
+                  dateValue={formatDateDDMMYYYY(liveInspectApp.submittedAt)}
+                  deadlineValue={formatDateDDMMYYYY('2026-12-20')}
                   subjectLabel="Subjects Studied"
                   subjects={liveInspectApp.subjectsStudied}
                   feeItems={[
@@ -3585,10 +3821,21 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
       {printAdmit && (
         <AdmitCardModal
           examApp={printAdmit}
+          student={studentProfile}
           university={state.universities.find((u) => u.id === printAdmit.universityId)}
           college={state.colleges.find((c) => c.id === printAdmit.collegeId)}
           course={state.courses.find((c) => c.id === printAdmit.courseId)}
           onClose={() => setPrintAdmit(null)}
+        />
+      )}
+      {printMarksheet && (
+        <MarksheetModal
+          examApp={printMarksheet}
+          student={studentProfile}
+          university={state.universities.find((u) => u.id === printMarksheet.universityId)}
+          college={state.colleges.find((c) => c.id === printMarksheet.collegeId)}
+          course={state.courses.find((c) => c.id === printMarksheet.courseId)}
+          onClose={() => setPrintMarksheet(null)}
         />
       )}
       {printReceipt && (

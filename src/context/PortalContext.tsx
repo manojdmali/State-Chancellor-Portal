@@ -1,9 +1,13 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { buildDefaultAdmissionSteps, SEED_PORTAL_STATE } from '../data/seedData';
+import { getNextSemesterLabel, getNextSessionId } from '../data/annualLifecycleSeed';
+import { getDefaultStudentPhoto } from '../utils/studentPhotos';
 import {
   AcademicSession,
   AdmissionApplication,
   AdmissionDecisionReport,
+  AnnualFeeSchedule,
+  AnnualSeatRevision,
   ApplicationStatus,
   AuditLogEntry,
   BulkStudentImportRow,
@@ -26,12 +30,13 @@ import {
   RefundRequest,
   RoleId,
   StudentProfile,
+  StudentProgressionRecord,
   StudentRegistration,
   University,
   UserAccount,
 } from '../types/portal';
 
-const STORAGE_KEY = 'state_chancellor_portal_v4';
+const STORAGE_KEY = 'state_chancellor_portal_v5';
 
 interface ToastMessage {
   id: string;
@@ -50,6 +55,8 @@ interface PortalContextValue {
   currentUser: UserAccount | null;
   language: Language;
   setLanguage: (lang: Language) => void;
+  selectedSessionId: string;
+  setSelectedSessionId: (sessionId: string) => void;
   toast: ToastMessage | null;
   notify: (text: string, tone?: ToastMessage['tone']) => void;
   loginAsRole: (role: RoleId) => void;
@@ -202,6 +209,40 @@ interface PortalContextValue {
   markAllNotificationsRead: () => void;
   dismissNotification: (notificationId: string) => void;
   getVisibleNotifications: () => PortalNotification[];
+  getCourseSeatsForSession: (
+    courseId: string,
+    sessionId?: string
+  ) => {
+    totalSeats: number;
+    categorySeats: CategorySeatMatrix;
+    version: string;
+    regulatoryRef?: string;
+    effectiveDate?: string;
+  };
+  getCourseFeeForSession: (courseId: string, sessionId?: string) => AnnualFeeSchedule;
+  promoteStudent: (
+    progressionOrExamId: string,
+    targetSessionId?: string
+  ) => StudentProgressionRecord | null;
+  bulkPromoteStudents: (ids: string[], targetSessionId?: string) => number;
+  payPromotionFee: (progressionId: string, method: PaymentTransaction['method']) => void;
+  reviseAnnualSeatIntake: (input: {
+    courseId: string;
+    sessionId: string;
+    categorySeats: CategorySeatMatrix;
+    regulatoryRef: string;
+    remarks: string;
+  }) => AnnualSeatRevision | null;
+  reviseAnnualFeeSchedule: (input: {
+    courseId: string;
+    sessionId: string;
+    applicationFee: number;
+    tuitionFee: number;
+    admissionFee: number;
+    examFee: number;
+    developmentFee: number;
+    changeNote: string;
+  }) => AnnualFeeSchedule | null;
 }
 
 const PortalContext = createContext<PortalContextValue | null>(null);
@@ -286,6 +327,11 @@ function loadInitialState(): PortalState {
                 digiLockerHandle: s.digiLockerHandle ?? seedStu?.digiLockerHandle ?? `${s.email.split('@')[0]}@digilocker.gov.in`,
                 abcCreditsEarned: s.abcCreditsEarned ?? seedStu?.abcCreditsEarned ?? 12,
                 digiLockerDocs: s.digiLockerDocs ?? seedStu?.digiLockerDocs ?? [],
+                photoUrl: s.photoUrl ?? seedStu?.photoUrl ?? getDefaultStudentPhoto(s.id, s.gender),
+                admissionSessionId: s.admissionSessionId ?? seedStu?.admissionSessionId ?? 'SES-2026-27',
+                currentSessionId: s.currentSessionId ?? seedStu?.currentSessionId ?? 'SES-2026-27',
+                currentYearOrSemester: s.currentYearOrSemester ?? seedStu?.currentYearOrSemester ?? 'Semester I (1st Year)',
+                cohortType: s.cohortType ?? seedStu?.cohortType ?? 'Fresh Intake',
               };
             })
           : SEED_PORTAL_STATE.students;
@@ -315,6 +361,15 @@ function loadInitialState(): PortalState {
           masterChangeRequests: Array.isArray(parsed.masterChangeRequests)
             ? parsed.masterChangeRequests
             : SEED_PORTAL_STATE.masterChangeRequests,
+          progressions: Array.isArray(parsed.progressions)
+            ? parsed.progressions
+            : SEED_PORTAL_STATE.progressions,
+          seatRevisions: Array.isArray(parsed.seatRevisions)
+            ? parsed.seatRevisions
+            : SEED_PORTAL_STATE.seatRevisions,
+          feeSchedules: Array.isArray(parsed.feeSchedules)
+            ? parsed.feeSchedules
+            : SEED_PORTAL_STATE.feeSchedules,
         };
       }
     }
@@ -328,6 +383,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [state, setState] = useState<PortalState>(() => loadInitialState());
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
   const [language, setLanguage] = useState<Language>('en');
+  const [selectedSessionId, setSelectedSessionId] = useState<string>('SES-2026-27');
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   useEffect(() => {
@@ -585,6 +641,11 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           : input.stream === 'Commerce'
             ? ['Accountancy', 'Business Studies', 'Economics', 'English']
             : ['History', 'Political Science', 'Economics', 'English'],
+      photoUrl: getDefaultStudentPhoto(studentId, input.gender || 'Female'),
+      admissionSessionId: selectedSessionId === 'ALL' ? 'SES-2026-27' : selectedSessionId,
+      currentSessionId: selectedSessionId === 'ALL' ? 'SES-2026-27' : selectedSessionId,
+      currentYearOrSemester: 'Semester I (1st Year)',
+      cohortType: 'Fresh Intake',
     };
 
     setState((prev) => ({
@@ -1282,9 +1343,15 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ? resPool[resPool.length - 1].meritScore
         : entries.find((e) => e.category !== 'General')?.meritScore ?? (rule?.minMarksReserved ?? 45);
 
+    const targetSessionId =
+      selectedSessionId === 'ALL'
+        ? (state.sessions.find((s) => s.active)?.id ?? 'SES-2026-27')
+        : selectedSessionId;
+    const yrPrefix = targetSessionId.replace('SES-', '').slice(0, 4) || '2026';
+
     const ml: MeritList = {
-      id: `ML-2026-${course.code}-${String(state.meritLists.length + 1).padStart(2, '0')}`,
-      sessionId: 'SES-2026-27',
+      id: `ML-${yrPrefix}-${course.code}-${String(state.meritLists.length + 1).padStart(2, '0')}`,
+      sessionId: targetSessionId,
       universityId: course.universityId,
       collegeId: course.collegeId,
       courseId,
@@ -2122,10 +2189,26 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const publishNotice: PortalContextValue['publishNotice'] = (noticeInput) => {
     const nextNum = nextSeqFromIds(state.notices.map((n) => n.id), 1);
-    const id = `NOT-2026-${String(nextNum).padStart(2, '0')}`;
+    const activeSes =
+      noticeInput.sessionId ?? (selectedSessionId === 'ALL' ? 'SES-2026-27' : selectedSessionId);
+    const yrTag = activeSes.replace('SES-', '').slice(0, 4) || '2026';
+    const id = `NOT-${yrTag}-${String(nextNum).padStart(2, '0')}`;
+    const audience = noticeInput.targetAudience ?? 'All';
+    const targetRoles: PortalNotification['targetRoles'] =
+      audience === 'Students'
+        ? ['student']
+        : audience === 'Colleges'
+          ? ['college_admin', 'admission_officer', 'university_admin']
+          : audience === 'Exam Cell'
+            ? ['exam_controller', 'registrar', 'student']
+            : 'ALL';
+
     const newNotice: NoticeCircular = {
       ...noticeInput,
       id,
+      sessionId: activeSes,
+      targetAudience: audience,
+      priority: noticeInput.priority ?? 'Important',
       publishedAt: new Date().toISOString().slice(0, 10),
       publishedBy: currentUser?.designation ?? 'Portal Administrator',
       active: true,
@@ -2135,7 +2218,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       notices: [newNotice, ...prev.notices],
       notifications: [
         makeNotification({
-          title: `Official Circular: ${noticeInput.title}`,
+          title: `[${activeSes.replace('SES-', '')}] ${noticeInput.title}`,
           message: noticeInput.summary,
           category:
             noticeInput.category === 'Examination'
@@ -2144,10 +2227,16 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 ? 'Fee & Finance'
                 : noticeInput.category === 'Merit List'
                   ? 'Merit & Seat'
-                  : 'Admission',
-          priority: 'Info',
+                  : 'Admin Notice',
+          priority:
+            noticeInput.priority === 'Urgent'
+              ? 'Urgent'
+              : noticeInput.priority === 'Important'
+                ? 'Action Required'
+                : 'Info',
+          dueDate: noticeInput.dueDate,
           referenceId: id,
-          targetRoles: 'ALL',
+          targetRoles,
           universityId: noticeInput.universityId,
           collegeId: noticeInput.collegeId,
           actionNav: 'notices',
@@ -2155,11 +2244,17 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ...prev.notifications,
       ],
       auditLogs: [
-        makeAudit(currentUser, 'Notifications', 'NOTICE_PUBLISHED', id, `Published ${noticeInput.scope} circular: ${noticeInput.title}`),
+        makeAudit(
+          currentUser,
+          'Notifications',
+          'NOTICE_PUBLISHED',
+          id,
+          `Published ${noticeInput.scope} circular (${activeSes} · ${audience}): ${noticeInput.title}`
+        ),
         ...prev.auditLogs,
       ],
     }));
-    notify(`Circular ${id} published to portal notices and notifications.`, 'success');
+    notify(`Circular ${id} broadcast to ${audience} for ${activeSes.replace('SES-', '')}.`, 'success');
   };
 
   const distributeSeatsByPolicy = (total: number): CategorySeatMatrix => {
@@ -2804,6 +2899,440 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   };
 
+  const getCourseSeatsForSession: PortalContextValue['getCourseSeatsForSession'] = (
+    courseId,
+    sessionId
+  ) => {
+    const targetSes =
+      sessionId && sessionId !== 'ALL'
+        ? sessionId
+        : selectedSessionId !== 'ALL'
+          ? selectedSessionId
+          : 'SES-2026-27';
+    const matching = state.seatRevisions.filter(
+      (r) => r.courseId === courseId && r.sessionId === targetSes
+    );
+    const latest = matching[0];
+    if (latest) {
+      return {
+        totalSeats: latest.totalSeats,
+        categorySeats: latest.categorySeats,
+        version: latest.version,
+        regulatoryRef: latest.regulatoryRef,
+        effectiveDate: latest.effectiveDate,
+      };
+    }
+    const crs = state.courses.find((c) => c.id === courseId);
+    const fallbackSeats = crs?.categorySeats ?? distributeSeatsByPolicy(crs?.totalSeats ?? 60);
+    return {
+      totalSeats: crs?.totalSeats ?? 60,
+      categorySeats: fallbackSeats,
+      version: 'v1.0',
+    };
+  };
+
+  const getCourseFeeForSession: PortalContextValue['getCourseFeeForSession'] = (
+    courseId,
+    sessionId
+  ) => {
+    const targetSes =
+      sessionId && sessionId !== 'ALL'
+        ? sessionId
+        : selectedSessionId !== 'ALL'
+          ? selectedSessionId
+          : 'SES-2026-27';
+    const matching = state.feeSchedules.filter(
+      (f) => f.courseId === courseId && f.sessionId === targetSes
+    );
+    if (matching[0]) return matching[0];
+    const crs = state.courses.find((c) => c.id === courseId);
+    const admFee = crs?.admissionFee ?? 4000;
+    const tuitionFee = Math.round((admFee * 1.45) / 50) * 50;
+    const devFee = Math.round((admFee * 0.25) / 50) * 50;
+    const examFee = crs?.examFee ?? 1100;
+    return {
+      id: `FEE-${courseId}-${targetSes}`,
+      courseId,
+      universityId: crs?.universityId ?? 'UNI-001',
+      sessionId: targetSes,
+      version: `v${targetSes.replace('SES-', '').slice(0, 4)}.1`,
+      applicationFee: crs?.applicationFee ?? 500,
+      tuitionFee,
+      admissionFee: admFee,
+      examFee,
+      developmentFee: devFee,
+      totalAnnualFee: admFee + tuitionFee + examFee + devFee,
+      effectiveDate: `${targetSes.replace('SES-', '').slice(0, 4)}-05-15`,
+      updatedBy: 'State Fee Fixation Committee',
+      changeNote: 'Standard institutional schedule.',
+    };
+  };
+
+  const promoteStudent: PortalContextValue['promoteStudent'] = (
+    progressionOrExamId,
+    targetSessionId
+  ) => {
+    const now = new Date().toISOString();
+    const today = now.slice(0, 10);
+    const existingProg = state.progressions.find(
+      (p) => p.id === progressionOrExamId || p.qualifyingExamId === progressionOrExamId
+    );
+    const exam = state.examApplications.find(
+      (e) => e.id === (existingProg?.qualifyingExamId ?? progressionOrExamId)
+    );
+
+    if (!existingProg && !exam) {
+      notify('Unable to locate student examination or progression record.', 'error');
+      return null;
+    }
+
+    if (existingProg?.status === 'Promoted') {
+      notify(`${existingProg.studentName} is already promoted to ${existingProg.toSemester}.`, 'info');
+      return existingProg;
+    }
+
+    if (exam && exam.publishedScore?.resultStatus === 'Re-appear') {
+      notify(`Cannot promote ${exam.studentName} — exam result is marked Re-appear.`, 'warning');
+      return null;
+    }
+
+    const fromSessionId = existingProg?.fromSessionId ?? exam?.sessionId ?? 'SES-2025-26';
+    const resolvedTargetSes = targetSessionId ?? existingProg?.toSessionId ?? getNextSessionId(fromSessionId);
+    const courseId = existingProg?.courseId ?? exam?.courseId ?? 'CRS-001';
+    const studentId = existingProg?.studentId ?? exam?.studentId ?? '';
+    const studentName = existingProg?.studentName ?? exam?.studentName ?? 'Student';
+    const regNo = existingProg?.registrationNumber ?? exam?.registrationNumber ?? '';
+    const uniId = existingProg?.universityId ?? exam?.universityId ?? 'UNI-001';
+    const colId = existingProg?.collegeId ?? exam?.collegeId ?? 'COL-001';
+    const fromSem = existingProg?.fromSemester ?? exam?.semester ?? 'Semester I';
+    const toSem = existingProg?.toSemester ?? getNextSemesterLabel(fromSem);
+    const sgpa = existingProg?.sgpa ?? exam?.publishedScore?.sgpa ?? 7.8;
+    const feeSch = getCourseFeeForSession(courseId, resolvedTargetSes);
+    const feeDemandAmount = feeSch.tuitionFee + feeSch.developmentFee;
+
+    const nextPayNum = nextSeqFromIds(state.payments.map((p) => p.id), 9100);
+    const yrTag = resolvedTargetSes.replace('SES-', '').slice(0, 4) || '2026';
+    const payId = `TXN-${yrTag}-PRM${nextPayNum}`;
+
+    const demandPayment: PaymentTransaction = {
+      id: payId,
+      idempotencyKey: `IDEMP-${payId}-${studentId}`,
+      studentId,
+      studentName,
+      universityId: uniId,
+      collegeId: colId,
+      sessionId: resolvedTargetSes,
+      feeVersion: feeSch.version,
+      referenceId: regNo || progressionOrExamId,
+      purpose: 'Annual Promotion / Tuition Fee',
+      amount: feeDemandAmount,
+      method: 'UPI',
+      gatewayRef: `DEMAND-${yrTag}-${nextPayNum}`,
+      status: 'Pending',
+      createdAt: now,
+      duplicateAttemptsBlocked: 0,
+    };
+
+    const nextProgNum = nextSeqFromIds(state.progressions.map((p) => p.id), 100);
+    const promotedRecord: StudentProgressionRecord = existingProg
+      ? {
+          ...existingProg,
+          toSessionId: resolvedTargetSes,
+          toSemester: toSem,
+          status: 'Promoted',
+          promotedAt: today,
+          promotedBy: currentUser?.name ?? 'Controller of Examinations',
+          feeDemandAmount,
+          feeVersion: feeSch.version,
+          feePaymentId: payId,
+          feePaymentStatus: 'Pending',
+        }
+      : {
+          id: `PRG-${yrTag}-${String(nextProgNum).padStart(3, '0')}`,
+          studentId,
+          studentName,
+          registrationNumber: regNo,
+          universityId: uniId,
+          collegeId: colId,
+          courseId,
+          fromSessionId,
+          toSessionId: resolvedTargetSes,
+          fromSemester: fromSem,
+          toSemester: toSem,
+          qualifyingExamId: exam?.id ?? progressionOrExamId,
+          sgpa,
+          resultStatus: exam?.publishedScore?.resultStatus ?? 'Pass',
+          status: 'Promoted',
+          promotedAt: today,
+          promotedBy: currentUser?.name ?? 'Controller of Examinations',
+          feeDemandAmount,
+          feeVersion: feeSch.version,
+          feePaymentId: payId,
+          feePaymentStatus: 'Pending',
+        };
+
+    setState((prev) => ({
+      ...prev,
+      progressions: existingProg
+        ? prev.progressions.map((p) => (p.id === existingProg.id ? promotedRecord : p))
+        : [promotedRecord, ...prev.progressions],
+      students: prev.students.map((s) =>
+        s.id === studentId
+          ? {
+              ...s,
+              currentSessionId: resolvedTargetSes,
+              currentYearOrSemester: toSem,
+              cohortType: 'Promoted Senior',
+              abcCreditsEarned: (s.abcCreditsEarned ?? 12) + 20,
+            }
+          : s
+      ),
+      examApplications: prev.examApplications.map((e) =>
+        e.id === promotedRecord.qualifyingExamId
+          ? { ...e, promotedToSessionId: resolvedTargetSes, promotedAt: today }
+          : e
+      ),
+      payments: [demandPayment, ...prev.payments],
+      notifications: [
+        makeNotification({
+          title: `Promoted to ${toSem} (${resolvedTargetSes.replace('SES-', '')}) — Annual Fee Demand Ready`,
+          message: `Congratulations ${studentName}! Based on your SGPA ${sgpa.toFixed(2)}, you have been promoted from ${fromSem} to ${toSem}. Settle your ${resolvedTargetSes.replace('SES-', '')} annual promotion fee (INR ${feeDemandAmount.toLocaleString('en-IN')}, Schedule ${feeSch.version}) under Payments.`,
+          category: 'Examination',
+          priority: 'Action Required',
+          feeAmount: feeDemandAmount,
+          referenceId: payId,
+          targetRoles: ['student'],
+          targetStudentId: studentId,
+          universityId: uniId,
+          collegeId: colId,
+          actionNav: 'payments',
+        }),
+        ...prev.notifications,
+      ],
+      auditLogs: [
+        makeAudit(
+          currentUser,
+          'Academic Progression',
+          'STUDENT_PROMOTED',
+          promotedRecord.id,
+          `Promoted ${studentName} (${fromSem} → ${toSem}, ${resolvedTargetSes}) with fee demand ${payId} (INR ${feeDemandAmount}, ${feeSch.version}).`
+        ),
+        ...prev.auditLogs,
+      ],
+    }));
+
+    notify(
+      `${studentName} promoted to ${toSem} (${resolvedTargetSes.replace('SES-', '')}) with fee schedule ${feeSch.version}.`,
+      'success'
+    );
+    return promotedRecord;
+  };
+
+  const bulkPromoteStudents: PortalContextValue['bulkPromoteStudents'] = (ids, targetSessionId) => {
+    let count = 0;
+    for (const id of ids) {
+      const res = promoteStudent(id, targetSessionId);
+      if (res) count += 1;
+    }
+    if (count > 0) {
+      notify(`Bulk promoted ${count} passed student(s) into the next academic term.`, 'success');
+    }
+    return count;
+  };
+
+  const payPromotionFee: PortalContextValue['payPromotionFee'] = (progressionId, method) => {
+    const prog = state.progressions.find((p) => p.id === progressionId);
+    if (!prog) return;
+    const now = new Date().toISOString();
+    const existingPay = prog.feePaymentId
+      ? state.payments.find((p) => p.id === prog.feePaymentId)
+      : undefined;
+
+    const payId = existingPay?.id ?? `TXN-PRM-${Date.now().toString().slice(-6)}`;
+    const newOrUpdatedPayment: PaymentTransaction = existingPay
+      ? {
+          ...existingPay,
+          method,
+          status: 'Verified',
+          gatewayRef: `PGW-PRM-${Math.floor(100000 + Math.random() * 899999)}`,
+        }
+      : {
+          id: payId,
+          idempotencyKey: `IDEMP-${payId}`,
+          studentId: prog.studentId,
+          studentName: prog.studentName,
+          universityId: prog.universityId,
+          collegeId: prog.collegeId,
+          sessionId: prog.toSessionId,
+          feeVersion: prog.feeVersion ?? 'v2026.1',
+          referenceId: prog.registrationNumber,
+          purpose: 'Annual Promotion / Tuition Fee',
+          amount: prog.feeDemandAmount,
+          method,
+          gatewayRef: `PGW-PRM-${Math.floor(100000 + Math.random() * 899999)}`,
+          status: 'Verified',
+          createdAt: now,
+          duplicateAttemptsBlocked: 0,
+        };
+
+    setState((prev) => ({
+      ...prev,
+      progressions: prev.progressions.map((p) =>
+        p.id === progressionId ? { ...p, feePaymentId: payId, feePaymentStatus: 'Verified' } : p
+      ),
+      payments: existingPay
+        ? prev.payments.map((p) => (p.id === existingPay.id ? newOrUpdatedPayment : p))
+        : [newOrUpdatedPayment, ...prev.payments],
+      auditLogs: [
+        makeAudit(
+          currentUser,
+          'Finance',
+          'PROMOTION_FEE_SETTLED',
+          payId,
+          `Settled promotion fee INR ${prog.feeDemandAmount} (${prog.feeVersion ?? 'v2026.1'}) for ${prog.studentName} via ${method}.`
+        ),
+        ...prev.auditLogs,
+      ],
+    }));
+    notify(`Promotion fee settled (${payId}). Receipt locked to ${prog.feeVersion ?? 'current schedule'}.`, 'success');
+  };
+
+  const reviseAnnualSeatIntake: PortalContextValue['reviseAnnualSeatIntake'] = (input) => {
+    const crs = state.courses.find((c) => c.id === input.courseId);
+    if (!crs) return null;
+    const totalSeats =
+      input.categorySeats.open +
+      input.categorySeats.obc +
+      input.categorySeats.sc +
+      input.categorySeats.st +
+      input.categorySeats.ews;
+    const existingForYear = state.seatRevisions.filter(
+      (r) => r.courseId === input.courseId && r.sessionId === input.sessionId
+    );
+    const yrPrefix = input.sessionId.replace('SES-', '').slice(0, 4) || '2026';
+    const nextMinor = existingForYear.length + 1;
+    const version = `v${yrPrefix}.${nextMinor}`;
+    const today = new Date().toISOString().slice(0, 10);
+
+    const rev: AnnualSeatRevision = {
+      id: `SEAT-${input.courseId}-${input.sessionId.replace('SES-', '')}-V${nextMinor}`,
+      courseId: input.courseId,
+      collegeId: crs.collegeId,
+      universityId: crs.universityId,
+      sessionId: input.sessionId,
+      version,
+      categorySeats: input.categorySeats,
+      totalSeats,
+      effectiveDate: today,
+      regulatoryRef: input.regulatoryRef.trim() || `DHE-REV/${yrPrefix}/${crs.code}`,
+      revisedBy: currentUser?.name ?? 'Super Administrator',
+      remarks: input.remarks.trim() || `Category-wise seat revision for ${input.sessionId}.`,
+    };
+
+    const activeSessionId = state.sessions.find((s) => s.active)?.id ?? 'SES-2026-27';
+
+    setState((prev) => {
+      const updatedCourses =
+        input.sessionId === activeSessionId
+          ? prev.courses.map((c) =>
+              c.id === input.courseId
+                ? { ...c, totalSeats, categorySeats: input.categorySeats }
+                : c
+            )
+          : prev.courses;
+      const updatedColleges =
+        input.sessionId === activeSessionId
+          ? syncCollegeRollupFromCourses(prev.colleges, updatedCourses, crs.collegeId)
+          : prev.colleges;
+      return {
+        ...prev,
+        seatRevisions: [rev, ...prev.seatRevisions],
+        courses: updatedCourses,
+        colleges: updatedColleges,
+        auditLogs: [
+          makeAudit(
+            currentUser,
+            'Seat Matrix',
+            'ANNUAL_SEAT_REVISION',
+            rev.id,
+            `Revised ${crs.name} (${input.sessionId}) intake to ${totalSeats} seats (${version}, Ref: ${rev.regulatoryRef}).`
+          ),
+          ...prev.auditLogs,
+        ],
+      };
+    });
+
+    notify(`Seat intake revised to ${totalSeats} seats for ${crs.code} (${input.sessionId.replace('SES-', '')} · ${version}).`, 'success');
+    return rev;
+  };
+
+  const reviseAnnualFeeSchedule: PortalContextValue['reviseAnnualFeeSchedule'] = (input) => {
+    const crs = state.courses.find((c) => c.id === input.courseId);
+    if (!crs) return null;
+    const existingForYear = state.feeSchedules.filter(
+      (f) => f.courseId === input.courseId && f.sessionId === input.sessionId
+    );
+    const yrPrefix = input.sessionId.replace('SES-', '').slice(0, 4) || '2026';
+    const nextMinor = existingForYear.length + 1;
+    const version = `v${yrPrefix}.${nextMinor}`;
+    const today = new Date().toISOString().slice(0, 10);
+    const totalAnnualFee =
+      input.admissionFee + input.tuitionFee + input.examFee + input.developmentFee;
+
+    const schedule: AnnualFeeSchedule = {
+      id: `FEE-${input.courseId}-${input.sessionId.replace('SES-', '')}-V${nextMinor}`,
+      courseId: input.courseId,
+      universityId: crs.universityId,
+      sessionId: input.sessionId,
+      version,
+      applicationFee: input.applicationFee,
+      tuitionFee: input.tuitionFee,
+      admissionFee: input.admissionFee,
+      examFee: input.examFee,
+      developmentFee: input.developmentFee,
+      totalAnnualFee,
+      effectiveDate: today,
+      updatedBy: currentUser?.name ?? 'Super Administrator',
+      changeNote: input.changeNote.trim() || `Annual fee schedule revision for ${input.sessionId}.`,
+    };
+
+    const activeSessionId = state.sessions.find((s) => s.active)?.id ?? 'SES-2026-27';
+
+    setState((prev) => ({
+      ...prev,
+      feeSchedules: [schedule, ...prev.feeSchedules],
+      courses:
+        input.sessionId === activeSessionId
+          ? prev.courses.map((c) =>
+              c.id === input.courseId
+                ? {
+                    ...c,
+                    applicationFee: input.applicationFee,
+                    admissionFee: input.admissionFee,
+                    examFee: input.examFee,
+                  }
+                : c
+            )
+          : prev.courses,
+      auditLogs: [
+        makeAudit(
+          currentUser,
+          'Fee Governance',
+          'ANNUAL_FEE_VERSION_PUBLISHED',
+          schedule.id,
+          `Published ${version} fee schedule for ${crs.name} (${input.sessionId}): Annual Total INR ${totalAnnualFee}. Historical receipts remain locked.`
+        ),
+        ...prev.auditLogs,
+      ],
+    }));
+
+    notify(
+      `Published ${version} fee schedule for ${crs.code} (${input.sessionId.replace('SES-', '')}). Historical payments remain rate-locked.`,
+      'success'
+    );
+    return schedule;
+  };
+
   return (
     <PortalContext.Provider
       value={{
@@ -2811,6 +3340,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         currentUser,
         language,
         setLanguage,
+        selectedSessionId,
+        setSelectedSessionId,
         toast,
         notify,
         loginAsRole,
@@ -2863,6 +3394,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         markAllNotificationsRead,
         dismissNotification,
         getVisibleNotifications,
+        getCourseSeatsForSession,
+        getCourseFeeForSession,
+        promoteStudent,
+        bulkPromoteStudents,
+        payPromotionFee,
+        reviseAnnualSeatIntake,
+        reviseAnnualFeeSchedule,
       }}
     >
       {children}
