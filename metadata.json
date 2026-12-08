@@ -1,0 +1,6 @@
+{
+  "name": "State Chancellor Portal",
+  "description": "Centralized multi-tenant Higher Education Management System and PWA for university admissions, merit processing, registration, examinations, fee reconciliation, helpdesk grievances, and state analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
