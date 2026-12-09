@@ -3,6 +3,13 @@ import { buildDefaultAdmissionSteps, SEED_PORTAL_STATE } from '../data/seedData'
 import { getNextSemesterLabel, getNextSessionId } from '../data/annualLifecycleSeed';
 import { getDefaultStudentPhoto } from '../utils/studentPhotos';
 import {
+  DEFAULT_GRIEVANCE_SLA_POLICIES,
+  getNextEscalationTier,
+  getSlaDaysForTier,
+  getTierFromEscalationLevel,
+  isSlaCompliant,
+} from '../utils/grievanceSla';
+import {
   AcademicSession,
   AdmissionApplication,
   AdmissionDecisionReport,
@@ -19,6 +26,7 @@ import {
   ExamApplication,
   ExamDecisionReport,
   GrievanceDecisionReport,
+  GrievanceSlaPolicy,
   GrievanceTicket,
   Language,
   MasterChangeRequest,
@@ -36,7 +44,7 @@ import {
   UserAccount,
 } from '../types/portal';
 
-const STORAGE_KEY = 'state_chancellor_portal_v5';
+const STORAGE_KEY = 'state_chancellor_portal_v6';
 
 interface ToastMessage {
   id: string;
@@ -108,6 +116,9 @@ interface PortalContextValue {
         | 'stream'
         | 'percentageMarks'
         | 'subjectsStudied'
+        | 'email'
+        | 'emailVerified'
+        | 'mobileVerified'
       >
     >
   ) => void;
@@ -141,7 +152,11 @@ interface PortalContextValue {
   saveAdmissionDecisionReport: (appId: string, report: AdmissionDecisionReport) => void;
   generateMeritList: (courseId: string, listType: 'Provisional' | 'Final') => MeritList | null;
   publishMeritList: (meritListId: string) => void;
-  confirmStudentAdmission: (appId: string, method: PaymentTransaction['method']) => void;
+  confirmStudentAdmission: (
+    appId: string,
+    method: PaymentTransaction['method'],
+    options?: { autoIssuePrn?: boolean }
+  ) => StudentRegistration | null;
   approveAndGenerateRegistration: (appId: string) => StudentRegistration | null;
   bulkApproveRegistrations: (appIds: string[]) => number;
   submitExamForm: (input: {
@@ -149,6 +164,7 @@ interface PortalContextValue {
     semester: string;
     attendancePercent: number;
     method: PaymentTransaction['method'];
+    subjects?: string[];
   }) => ExamApplication;
   submitRevaluationRequest: (examAppId: string, subject: string, reason: string) => void;
   updateExamApplication: (
@@ -170,11 +186,29 @@ interface PortalContextValue {
     category: GrievanceTicket['category'];
     subject: string;
     description: string;
+    priority?: GrievanceTicket['priority'];
+    studentId?: string;
+    studentName?: string;
+    sessionId?: string;
+    attachmentName?: string;
   }) => GrievanceTicket;
   updateGrievanceTicket: (
     ticketId: string,
     updates: Partial<GrievanceTicket>,
-    commentText?: string
+    commentText?: string,
+    isInternal?: boolean
+  ) => void;
+  escalateGrievanceTicket: (ticketId: string, reason: string, auto?: boolean) => void;
+  autoEscalateOverdueGrievances: () => number;
+  submitGrievanceFeedback: (
+    ticketId: string,
+    rating: number,
+    comment: string,
+    action: 'close' | 'reopen'
+  ) => void;
+  updateGrievanceSlaPolicy: (
+    category: GrievanceTicket['category'],
+    updates: Partial<Pick<GrievanceSlaPolicy, 'collegeDays' | 'universityDays' | 'stateDays'>>
   ) => void;
   bulkUpdateGrievances: (
     ticketIds: string[],
@@ -273,7 +307,7 @@ function loadInitialState(): PortalState {
 
         const mergedUniversities = parsed.universities.map((u) => {
           const seedU = seedUniById.get(u.id);
-          return {
+          const merged = {
             ...(seedU ?? {}),
             ...u,
             admissionSteps:
@@ -281,7 +315,32 @@ function loadInitialState(): PortalState {
                 ? u.admissionSteps
                 : seedU?.admissionSteps ?? buildDefaultAdmissionSteps(u.id, 'cap'),
           };
+          if (!seedU) return merged;
+          return {
+            ...merged,
+            name: seedU.name,
+            code: seedU.code,
+            city: seedU.city,
+            district: seedU.district,
+            address: seedU.address,
+            universityType: seedU.universityType,
+            brandColor: seedU.brandColor,
+            directoryBadge: seedU.directoryBadge,
+            listedCollegeCount: seedU.listedCollegeCount,
+            listedProgrammeCount: seedU.listedProgrammeCount,
+            presenceLabel: seedU.presenceLabel,
+            presenceNote: seedU.presenceNote,
+            admissionsLabel: seedU.admissionsLabel,
+            departmentsCount: seedU.departmentsCount,
+            established: seedU.established,
+            viceChancellor: seedU.viceChancellor,
+          };
         });
+        const parsedUniIds = new Set(mergedUniversities.map((u) => u.id));
+        const universitiesWithDirectory = [
+          ...mergedUniversities,
+          ...SEED_PORTAL_STATE.universities.filter((u) => !parsedUniIds.has(u.id)),
+        ];
 
         const parsedColIds = new Set((parsed.colleges ?? []).map((c) => c.id));
         const mergedColleges = [
@@ -339,7 +398,7 @@ function loadInitialState(): PortalState {
         return {
           ...SEED_PORTAL_STATE,
           ...parsed,
-          universities: mergedUniversities,
+          universities: universitiesWithDirectory,
           colleges: mergedColleges,
           courses: mergedCourses,
           students: mergedStudents,
@@ -1429,19 +1488,26 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     notify(`Merit List ${meritListId} published. Shortlisted students can now confirm admission.`, 'success');
   };
 
-  const confirmStudentAdmission = (appId: string, method: PaymentTransaction['method']) => {
+  const confirmStudentAdmission: PortalContextValue['confirmStudentAdmission'] = (
+    appId,
+    method,
+    options = { autoIssuePrn: true }
+  ) => {
     const app = state.applications.find((a) => a.id === appId);
-    if (!app) return;
+    if (!app) return null;
     const course = state.courses.find((c) => c.id === (app.allottedCourseId ?? app.preferences[0]?.courseId));
-    if (!course) return;
+    if (!course) return null;
+    const uni = state.universities.find((u) => u.id === course.universityId);
 
     const idempotencyKey = `IDEM-${appId}-ADMFEE`;
     const alreadyPaid = state.payments.find((p) => p.idempotencyKey === idempotencyKey && p.status === 'Verified');
     if (alreadyPaid) {
       notify('Admission fee already verified for this application. Duplicate charge blocked.', 'warning');
-      return;
+      return state.registrations.find((r) => r.applicationId === appId) ?? null;
     }
 
+    const activeFeeSchedule = getCourseFeeForSession(course.id, app.sessionId);
+    const payableAdmissionFee = activeFeeSchedule.admissionFee || course.admissionFee;
     const now = new Date().toISOString();
     const nextTxnNum = nextSeqFromIds(state.payments.map((p) => p.id), 9200);
     const txn: PaymentTransaction = {
@@ -1451,9 +1517,11 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       studentName: app.studentName,
       universityId: course.universityId,
       collegeId: course.collegeId,
+      sessionId: app.sessionId,
+      feeVersion: activeFeeSchedule.version,
       referenceId: appId,
       purpose: 'Admission Fee',
-      amount: course.admissionFee,
+      amount: payableAdmissionFee,
       method,
       gatewayRef: `GOVPAY-${Math.floor(90000000 + Math.random() * 9999999)}`,
       status: 'Verified',
@@ -1461,15 +1529,61 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       duplicateAttemptsBlocked: 0,
     };
 
+    const shouldAutoPrn = options?.autoIssuePrn !== false;
+    let newReg: StudentRegistration | null = null;
+    if (shouldAutoPrn) {
+      const seq = nextSeqFromIds(state.registrations.map((r) => r.registrationNumber), 101);
+      const regNo = `REG-${uni?.code ?? 'SCU'}-2026-${String(seq).padStart(6, '0')}`;
+      newReg = {
+        id: `REGREC-${String(seq).padStart(3, '0')}`,
+        registrationNumber: regNo,
+        applicationId: app.id,
+        studentId: app.studentId,
+        studentName: app.studentName,
+        universityId: course.universityId,
+        collegeId: course.collegeId,
+        courseId: course.id,
+        sessionId: app.sessionId,
+        subjects: course.subjects,
+        issuedAt: now,
+        approvedBy: 'Automated University Registrar Cell',
+        status: 'Active',
+      };
+    }
+
     setState((prev) => ({
       ...prev,
       payments: [txn, ...prev.payments],
+      registrations: newReg ? [newReg, ...prev.registrations] : prev.registrations,
       courses: prev.courses.map((c) => (c.id === course.id ? { ...c, filledSeats: Math.min(c.totalSeats, c.filledSeats + 1) } : c)),
+      students: newReg
+        ? prev.students.map((stu) => {
+            if (stu.id !== app.studentId) return stu;
+            const slipRecord = {
+              id: `DL-REG-${Date.now()}`,
+              uri: `in.gov.statechancellor-REG-${newReg!.registrationNumber}`,
+              docType: 'Admission Allotment' as const,
+              issuer: `${uni?.name ?? 'State University Registrar'} (${newReg!.registrationNumber})`,
+              issuedOn: now.slice(0, 10),
+              verified: true,
+              syncedAt: now,
+            };
+            const existingDocs = stu.digiLockerDocs ?? [];
+            return {
+              ...stu,
+              currentSessionId: app.sessionId,
+              currentYearOrSemester: 'Semester I',
+              digiLockerLinked: true,
+              digiLockerDocs: [slipRecord, ...existingDocs.filter((d) => !d.uri.includes(newReg!.registrationNumber))],
+            };
+          })
+        : prev.students,
       applications: prev.applications.map((a) =>
         a.id === appId
           ? {
               ...a,
-              status: 'admission_confirmed',
+              status: newReg ? 'registered' : 'admission_confirmed',
+              registrationNumber: newReg ? newReg.registrationNumber : a.registrationNumber,
               allottedCourseId: course.id,
               allottedCollegeId: course.collegeId,
               allottedUniversityId: course.universityId,
@@ -1478,18 +1592,22 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       ),
       notifications: [
         makeNotification({
-          title: `Admission Confirmed — ${app.studentName} (${appId})`,
-          message: `Seat confirmed in ${course.name} with verified fee INR ${course.admissionFee.toLocaleString('en-IN')}. Queued for Registrar enrolment sign-off.`,
+          title: newReg
+            ? `Admission Confirmed & PRN Issued — ${newReg.registrationNumber}`
+            : `Admission Confirmed — ${app.studentName} (${appId})`,
+          message: newReg
+            ? `Enrollment fee INR ${payableAdmissionFee.toLocaleString('en-IN')} (${activeFeeSchedule.version}) verified. Registration Slip deposited in DigiLocker Vault.`
+            : `Seat confirmed in ${course.name} with verified fee INR ${payableAdmissionFee.toLocaleString('en-IN')}. Queued for Registrar enrolment sign-off.`,
           category: 'Admission',
-          priority: 'Action Required',
+          priority: newReg ? 'Info' : 'Action Required',
           subjectOrCourse: course.name,
-          feeAmount: course.admissionFee,
-          referenceId: appId,
+          feeAmount: payableAdmissionFee,
+          referenceId: newReg ? newReg.registrationNumber : appId,
           targetRoles: ['student', 'registrar', 'college_admin'],
           targetStudentId: app.studentId,
           universityId: course.universityId,
           collegeId: course.collegeId,
-          actionNav: 'registrar',
+          actionNav: newReg ? 'dashboard' : 'registrar',
         }),
         ...prev.notifications,
       ],
@@ -1497,14 +1615,21 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         makeAudit(
           currentUser,
           'Admissions',
-          'ADMISSION_CONFIRMED',
-          appId,
-          `Confirmed seat in ${course.name} with verified fee ${txn.id} (INR ${course.admissionFee}).`
+          newReg ? 'ADMISSION_CONFIRMED_AND_REGISTERED' : 'ADMISSION_CONFIRMED',
+          newReg ? newReg.registrationNumber : appId,
+          `Confirmed seat in ${course.name} with rate-locked fee ${txn.id} (INR ${payableAdmissionFee}, ${activeFeeSchedule.version})${newReg ? ` and issued PRN ${newReg.registrationNumber}` : ''}.`
         ),
         ...prev.auditLogs,
       ],
     }));
-    notify(`Admission confirmed for ${appId}. Pending Registrar enrollment number generation.`, 'success');
+
+    notify(
+      newReg
+        ? `Admission confirmed! PRN ${newReg.registrationNumber} issued & Registration Slip added to DigiLocker Vault.`
+        : `Admission confirmed for ${appId}. Pending Registrar enrollment number generation.`,
+      'success'
+    );
+    return newReg;
   };
 
   const approveAndGenerateRegistration = (appId: string): StudentRegistration | null => {
@@ -1537,13 +1662,31 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setState((prev) => ({
       ...prev,
       registrations: [newReg, ...prev.registrations],
+      students: prev.students.map((stu) => {
+        if (stu.id !== app.studentId) return stu;
+        const slipRecord = {
+          id: `DL-REG-${Date.now()}`,
+          uri: `in.gov.statechancellor-REG-${regNo}`,
+          docType: 'Admission Allotment' as const,
+          issuer: `${uni.name} (${regNo})`,
+          issuedOn: now.slice(0, 10),
+          verified: true,
+          syncedAt: now,
+        };
+        return {
+          ...stu,
+          currentSessionId: app.sessionId,
+          digiLockerLinked: true,
+          digiLockerDocs: [slipRecord, ...(stu.digiLockerDocs ?? [])],
+        };
+      }),
       applications: prev.applications.map((a) =>
         a.id === appId ? { ...a, status: 'registered', registrationNumber: regNo } : a
       ),
       notifications: [
         makeNotification({
           title: `University Registration Issued — ${regNo}`,
-          message: `Registrar approved enrolment for ${app.studentName} in ${course.name}. Download official Registration Slip from Dashboard.`,
+          message: `Registrar approved enrolment for ${app.studentName} in ${course.name}. Official Registration Slip saved to DigiLocker Vault.`,
           category: 'Admission',
           priority: 'Info',
           subjectOrCourse: `${course.name} · ${course.subjects.slice(0, 2).join(', ')}`,
@@ -1642,7 +1785,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return newRegs.length;
   };
 
-  const submitExamForm: PortalContextValue['submitExamForm'] = ({ registration, semester, attendancePercent, method }) => {
+  const submitExamForm: PortalContextValue['submitExamForm'] = ({ registration, semester, attendancePercent, method, subjects }) => {
     const course = state.courses.find((c) => c.id === registration.courseId);
     const now = new Date().toISOString();
     const nextExamNum = nextSeqFromIds(state.examApplications.map((e) => e.id), 1);
@@ -1677,7 +1820,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       courseId: registration.courseId,
       semester,
       examSession: 'Spring 2027 End-Semester Exam',
-      subjects: registration.subjects,
+      subjects: subjects && subjects.length > 0 ? subjects : registration.subjects,
       attendancePercent,
       feeStatus: 'Verified',
       feeTxnId: txnId,
@@ -2019,30 +2162,44 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const createGrievanceTicket: PortalContextValue['createGrievanceTicket'] = (input) => {
-    const nextGrvNum = nextSeqFromIds(state.grievances.map((g) => g.id), 415);
+    const nextGrvNum = nextSeqFromIds(state.grievances.map((g) => g.id), 417);
     const id = `GRV-2026-${String(nextGrvNum).padStart(4, '0')}`;
     const now = new Date();
-    const deadline = new Date(now.getTime() + 72 * 3600 * 1000);
+    const policies = state.grievanceSlaPolicies ?? DEFAULT_GRIEVANCE_SLA_POLICIES;
+    const collegeDays = getSlaDaysForTier(policies, input.category, 0);
+    const slaHours = collegeDays * 24;
+    const deadline = new Date(now.getTime() + slaHours * 3600 * 1000);
+    const matchedPolicy = policies.find((p) => p.category === input.category);
+    const queue =
+      matchedPolicy?.defaultQueue ??
+      (input.category === 'Payment & Refund' || input.category === 'Fees / Scholarships'
+        ? 'finance_reconciliation'
+        : input.category === 'Examination'
+          ? 'examination_branch'
+          : input.category === 'Certificates / DigiLocker' || input.category === 'Registration'
+            ? 'university_cell'
+            : 'college_desk');
+
     const ticket: GrievanceTicket = {
       id,
-      studentId: currentUser?.studentId ?? 'STU-2026-001',
-      studentName: currentUser?.name ?? 'Student User',
+      studentId: input.studentId ?? currentUser?.studentId ?? 'STU-2026-001',
+      studentName: input.studentName ?? currentUser?.name ?? 'Ananya Verma',
       universityId: input.universityId,
       collegeId: input.collegeId,
+      sessionId: input.sessionId ?? (selectedSessionId === 'ALL' ? 'SES-2026-27' : selectedSessionId),
       category: input.category,
       subject: input.subject,
       description: input.description,
-      assignedQueue:
-        input.category === 'Payment & Refund'
-          ? 'finance_reconciliation'
-          : input.category === 'Examination'
-            ? 'examination_branch'
-            : 'college_desk',
-      priority: 'Medium',
-      status: 'Open',
+      assignedQueue: queue,
+      assignedToName: 'Dr. P. K. Mohanty (College Nodal Officer)',
+      assignedToRole: 'College Nodal Officer',
+      priority: input.priority ?? 'Medium',
+      status: 'Submitted',
+      escalationLevel: 0,
+      attachmentName: input.attachmentName,
       createdAt: now.toISOString(),
       slaDeadline: deadline.toISOString(),
-      slaHoursRemaining: 72,
+      slaHoursRemaining: slaHours,
       comments: [],
     };
 
@@ -2052,29 +2209,49 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       notifications: [
         makeNotification({
           title: `Grievance Registered — ${id}`,
-          message: `${input.subject} (${input.category}) routed with 72-hour SLA deadline.`,
+          message: `${input.subject} (${input.category}) mapped to College Nodal Desk with ${collegeDays}-day SLA.`,
           category: 'Grievance',
           priority: 'Action Required',
           dueDate: deadline.toISOString().slice(0, 10),
           subjectOrCourse: input.category,
           referenceId: id,
-          targetRoles: ['helpdesk_operator', 'student'],
+          targetRoles: ['helpdesk_operator', 'college_admin', 'student'],
           targetStudentId: ticket.studentId,
+          universityId: ticket.universityId,
+          collegeId: ticket.collegeId,
           actionNav: 'helpdesk',
         }),
         ...prev.notifications,
       ],
       auditLogs: [
-        makeAudit(currentUser, 'Helpdesk', 'GRIEVANCE_CREATED', id, `Logged ticket: ${input.subject} (TC-011).`),
+        makeAudit(
+          currentUser,
+          'Helpdesk',
+          'GRIEVANCE_CREATED',
+          id,
+          `Logged ticket: ${input.subject} (${input.category}, ${collegeDays}d College SLA).`
+        ),
         ...prev.auditLogs,
       ],
     }));
-    notify(`Grievance ticket ${id} registered with 72h SLA.`, 'success');
+    notify(`Grievance ticket ${id} registered with ${collegeDays}-day College SLA.`, 'success');
     return ticket;
   };
 
-  const updateGrievanceTicket = (ticketId: string, updates: Partial<GrievanceTicket>, commentText?: string) => {
+  const updateGrievanceTicket: PortalContextValue['updateGrievanceTicket'] = (
+    ticketId,
+    updates,
+    commentText,
+    isInternal = false
+  ) => {
     const target = state.grievances.find((g) => g.id === ticketId);
+    const nowIso = new Date().toISOString();
+    const enrichedUpdates: Partial<GrievanceTicket> = {
+      ...updates,
+      ...(updates.status === 'Resolved' ? { resolvedAt: nowIso } : {}),
+      ...(updates.status === 'Closed' ? { closedAt: nowIso } : {}),
+    };
+
     setState((prev) => ({
       ...prev,
       grievances: prev.grievances.map((g) => {
@@ -2087,39 +2264,251 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 authorName: currentUser?.name ?? 'Helpdesk Officer',
                 authorRole: currentUser?.role ?? 'helpdesk_operator',
                 message: commentText,
-                createdAt: new Date().toISOString(),
+                createdAt: nowIso,
+                isInternal,
               },
             ]
           : g.comments;
-        return { ...g, ...updates, comments };
+        return { ...g, ...enrichedUpdates, comments };
       }),
-      notifications: target
-        ? [
-            makeNotification({
-              title: `Grievance ${ticketId} Updated (${updates.status ?? target.status})`,
-              message: commentText || `Ticket status changed to ${updates.status ?? target.status}.`,
-              category: 'Grievance',
-              priority: updates.status === 'Escalated' ? 'Urgent' : 'Info',
-              referenceId: ticketId,
-              targetRoles: ['student', 'helpdesk_operator'],
-              targetStudentId: target.studentId,
-              actionNav: 'grievances',
-            }),
-            ...prev.notifications,
-          ]
-        : prev.notifications,
+      notifications:
+        target && !isInternal
+          ? [
+              makeNotification({
+                title: `Grievance ${ticketId} Updated (${updates.status ?? target.status})`,
+                message: commentText || `Ticket status changed to ${updates.status ?? target.status}.`,
+                category: 'Grievance',
+                priority: updates.status === 'Escalated' ? 'Urgent' : 'Info',
+                referenceId: ticketId,
+                targetRoles: ['student', 'helpdesk_operator'],
+                targetStudentId: target.studentId,
+                actionNav: 'grievances',
+              }),
+              ...prev.notifications,
+            ]
+          : prev.notifications,
       auditLogs: [
         makeAudit(
           currentUser,
           'Helpdesk',
-          'GRIEVANCE_UPDATED',
+          isInternal ? 'GRIEVANCE_INTERNAL_NOTE' : 'GRIEVANCE_UPDATED',
           ticketId,
-          `Updated ticket ${updates.status ? `status=${updates.status}` : ''} ${updates.assignedQueue ? `queue=${updates.assignedQueue}` : ''}`.trim()
+          `Updated ticket ${updates.status ? `status=${updates.status}` : ''} ${updates.assignedToName ? `assignee=${updates.assignedToName}` : ''}`.trim()
         ),
         ...prev.auditLogs,
       ],
     }));
-    notify(`Ticket ${ticketId} updated.`, 'success');
+    notify(isInternal ? `Internal officer note saved on ${ticketId}.` : `Ticket ${ticketId} updated.`, 'success');
+  };
+
+  const escalateGrievanceTicket: PortalContextValue['escalateGrievanceTicket'] = (
+    ticketId,
+    reason,
+    auto = false
+  ) => {
+    const target = state.grievances.find((g) => g.id === ticketId);
+    if (!target) return;
+    const next = getNextEscalationTier(target.escalationLevel);
+    if (!next) {
+      notify(`Ticket ${ticketId} is already at the highest State Chancellor escalation tier.`, 'warning');
+      return;
+    }
+
+    const fromTier = getTierFromEscalationLevel(target.escalationLevel);
+    const policies = state.grievanceSlaPolicies ?? DEFAULT_GRIEVANCE_SLA_POLICIES;
+    const nextDays = getSlaDaysForTier(policies, target.category, next.nextLevel);
+    const now = new Date();
+    const newDeadline = new Date(now.getTime() + nextDays * 24 * 3600 * 1000);
+    const nextAssignee =
+      next.nextLevel === 1
+        ? 'Prof. Meera Nair (University Grievance Committee)'
+        : 'IAS Rajeshwar Prasad (State Chancellor Escalation Cell)';
+    const nextRole = next.nextLevel === 1 ? 'University Nodal Officer' : 'State Chancellor Nodal Officer';
+    const escEntry = {
+      fromTier,
+      toTier: next.tier,
+      escalatedAt: now.toISOString(),
+      escalatedBy: auto ? 'Automated SLA Escalation Engine' : currentUser?.name ?? 'Nodal Officer',
+      reason: reason.trim() || `Escalated from ${fromTier} to ${next.tier} level.`,
+      auto,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      grievances: prev.grievances.map((g) =>
+        g.id === ticketId
+          ? {
+              ...g,
+              status: 'Escalated',
+              priority: next.nextLevel === 2 ? 'Critical' : 'High',
+              escalationLevel: next.nextLevel,
+              assignedQueue: next.queue,
+              assignedToName: nextAssignee,
+              assignedToRole: nextRole,
+              slaDeadline: newDeadline.toISOString(),
+              slaHoursRemaining: nextDays * 24,
+              escalationHistory: [...(g.escalationHistory ?? []), escEntry],
+              comments: [
+                ...g.comments,
+                {
+                  id: `CMT-ESC-${Date.now()}`,
+                  authorName: escEntry.escalatedBy,
+                  authorRole: currentUser?.role ?? 'helpdesk_operator',
+                  message: `Escalated from ${fromTier} → ${next.tier} (${nextDays}-day SLA): ${escEntry.reason}`,
+                  createdAt: now.toISOString(),
+                },
+              ],
+            }
+          : g
+      ),
+      notifications: [
+        makeNotification({
+          title: `Grievance Escalated to ${next.tier} — ${ticketId}`,
+          message: `${target.subject} escalated from ${fromTier} to ${next.tier} desk.`,
+          category: 'Grievance',
+          priority: 'Urgent',
+          referenceId: ticketId,
+          targetRoles: ['student', 'helpdesk_operator', 'university_admin', 'super_admin'],
+          targetStudentId: target.studentId,
+          actionNav: 'helpdesk',
+        }),
+        ...prev.notifications,
+      ],
+      auditLogs: [
+        makeAudit(
+          currentUser,
+          'Helpdesk',
+          auto ? 'GRIEVANCE_AUTO_ESCALATED' : 'GRIEVANCE_ESCALATED',
+          ticketId,
+          `${fromTier} → ${next.tier}: ${escEntry.reason}`
+        ),
+        ...prev.auditLogs,
+      ],
+    }));
+    notify(`Ticket ${ticketId} escalated from ${fromTier} to ${next.tier} (${nextDays}-day SLA).`, 'warning');
+  };
+
+  const autoEscalateOverdueGrievances: PortalContextValue['autoEscalateOverdueGrievances'] = () => {
+    const policies = state.grievanceSlaPolicies ?? DEFAULT_GRIEVANCE_SLA_POLICIES;
+    const overdueCandidates = state.grievances.filter(
+      (g) =>
+        g.status !== 'Resolved' &&
+        g.status !== 'Closed' &&
+        (g.escalationLevel ?? 0) < 2 &&
+        !isSlaCompliant(g, policies)
+    );
+    if (overdueCandidates.length === 0) {
+      notify('No unresolved overdue tickets eligible for next-tier SLA auto-escalation.', 'info');
+      return 0;
+    }
+    overdueCandidates.forEach((t) => {
+      escalateGrievanceTicket(
+        t.id,
+        'Auto-escalated due to SLA breach beyond configured institutional threshold.',
+        true
+      );
+    });
+    return overdueCandidates.length;
+  };
+
+  const submitGrievanceFeedback: PortalContextValue['submitGrievanceFeedback'] = (
+    ticketId,
+    rating,
+    comment,
+    action
+  ) => {
+    const nowIso = new Date().toISOString();
+    const cleanRating = Math.min(5, Math.max(1, Math.round(rating)));
+    setState((prev) => ({
+      ...prev,
+      grievances: prev.grievances.map((g) => {
+        if (g.id !== ticketId) return g;
+        if (action === 'reopen') {
+          return {
+            ...g,
+            status: 'Reopened',
+            studentFeedback: {
+              rating: cleanRating,
+              comment: comment.trim() || 'Student requested reopening for follow-up review.',
+              submittedAt: nowIso,
+            },
+            comments: [
+              ...g.comments,
+              {
+                id: `CMT-REOPEN-${Date.now()}`,
+                authorName: g.studentName,
+                authorRole: 'student',
+                message: `Reopened by student (${cleanRating}/5★): ${comment.trim() || 'Resolution did not fully resolve the issue.'}`,
+                createdAt: nowIso,
+              },
+            ],
+          };
+        }
+        return {
+          ...g,
+          status: 'Closed',
+          closedAt: nowIso,
+          studentFeedback: {
+            rating: cleanRating,
+            comment: comment.trim() || 'Satisfied with resolution.',
+            submittedAt: nowIso,
+          },
+          comments: [
+            ...g.comments,
+            {
+              id: `CMT-CLOSE-${Date.now()}`,
+              authorName: g.studentName,
+              authorRole: 'student',
+              message: `Closed by student with ${cleanRating}/5★ satisfaction rating${comment.trim() ? `: ${comment.trim()}` : '.'}`,
+              createdAt: nowIso,
+            },
+          ],
+        };
+      }),
+      auditLogs: [
+        makeAudit(
+          currentUser,
+          'Helpdesk',
+          action === 'reopen' ? 'GRIEVANCE_REOPENED' : 'GRIEVANCE_CLOSED_WITH_FEEDBACK',
+          ticketId,
+          `Student rated ${cleanRating}/5★ and marked ticket ${action === 'reopen' ? 'Reopened' : 'Closed'}.`
+        ),
+        ...prev.auditLogs,
+      ],
+    }));
+    notify(
+      action === 'reopen'
+        ? `Ticket ${ticketId} reopened and returned to Nodal Desk.`
+        : `Thank you! Ticket ${ticketId} closed with ${cleanRating}/5★ rating.`,
+      action === 'reopen' ? 'warning' : 'success'
+    );
+  };
+
+  const updateGrievanceSlaPolicy: PortalContextValue['updateGrievanceSlaPolicy'] = (
+    category,
+    updates
+  ) => {
+    setState((prev) => {
+      const currentList = prev.grievanceSlaPolicies ?? DEFAULT_GRIEVANCE_SLA_POLICIES;
+      const nextPolicies = currentList.map((p) =>
+        p.category === category ? { ...p, ...updates } : p
+      );
+      return {
+        ...prev,
+        grievanceSlaPolicies: nextPolicies,
+        auditLogs: [
+          makeAudit(
+            currentUser,
+            'Helpdesk',
+            'SLA_POLICY_UPDATED',
+            category,
+            `Updated SLA days for ${category}: ${JSON.stringify(updates)}`
+          ),
+          ...prev.auditLogs,
+        ],
+      };
+    });
+    notify(`Updated SLA policy timeline for ${category}.`, 'success');
   };
 
   const bulkUpdateGrievances = (
@@ -3377,6 +3766,10 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         createRefundRequest,
         createGrievanceTicket,
         updateGrievanceTicket,
+        escalateGrievanceTicket,
+        autoEscalateOverdueGrievances,
+        submitGrievanceFeedback,
+        updateGrievanceSlaPolicy,
         bulkUpdateGrievances,
         saveGrievanceDecisionReport,
         publishNotice,

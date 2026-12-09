@@ -33,6 +33,7 @@ import {
   ArrowUpRight,
   Megaphone,
   Lock,
+  Star,
 } from 'lucide-react';
 import { usePortal } from '../../context/PortalContext';
 import { StatusText } from '../StatusText';
@@ -44,21 +45,340 @@ import { StudentAvatar } from '../StudentAvatar';
 import { evaluateStudentEligibility, resolveEligibilityRule } from '../../utils/eligibilityValidator';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../../utils/dateFormat';
 import { formatSessionShort } from '../../data/annualLifecycleSeed';
+import { getSemestersForCourse, getSubjectsForCourseSemester } from '../../data/semesterSubjects';
+import { getTierFromEscalationLevel } from '../../utils/grievanceSla';
 import {
   AdaptiveCollectionBar,
   CollectionViewPref,
   resolveCollectionView,
 } from './AdaptiveCollectionBar';
-import { AdmitCardModal, MarksheetModal, ReceiptModal, RegistrationSlipModal } from './PrintableSlips';
+import {
+  AdmitCardModal,
+  ApplicationAcknowledgementModal,
+  MarksheetModal,
+  ReceiptModal,
+  RegistrationSlipModal,
+} from './PrintableSlips';
 import {
   AdmissionApplication,
   ApplicationPreference,
+  Course,
   ExamApplication,
   GrievanceTicket,
   PaymentTransaction,
   StudentRegistration,
   UploadedDocument,
 } from '../../types/portal';
+
+function ExamFormFields({
+  registrations,
+  courses,
+  courseId,
+  semester,
+  attendance,
+  onCourseId,
+  onSemester,
+  onAttendance,
+  onSubmit,
+}: {
+  registrations: StudentRegistration[];
+  courses: Course[];
+  courseId: string;
+  semester: string;
+  attendance: string;
+  onCourseId: (value: string) => void;
+  onSemester: (value: string) => void;
+  onAttendance: (value: string) => void;
+  onSubmit: (registration: StudentRegistration, subjects: string[]) => void;
+}) {
+  const [subjectsVerified, setSubjectsVerified] = useState(false);
+  const registration = registrations.find((item) => item.courseId === courseId) ?? registrations[0];
+  const course = courses.find((item) => item.id === (courseId || registration?.courseId));
+  const availableSemesters = useMemo(() => getSemestersForCourse(course), [course]);
+  const mappedPapers = useMemo(
+    () => (semester ? getSubjectsForCourseSemester(course, semester) : []),
+    [course, semester]
+  );
+  const totalCredits = useMemo(
+    () => mappedPapers.reduce((sum, p) => sum + p.credits, 0),
+    [mappedPapers]
+  );
+
+  useEffect(() => {
+    setSubjectsVerified(false);
+  }, [courseId, semester]);
+
+  return (
+    <div className="w-full lg:max-w-2xl space-y-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <label className="block text-[11px] font-semibold text-[#475569]">
+          Enrolled Course
+          <select
+            value={courseId || registration?.courseId || ''}
+            onChange={(event) => {
+              onCourseId(event.target.value);
+              onSemester('');
+            }}
+            className="mt-1 w-full min-h-[42px] rounded-md border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-normal text-[#0F172A]"
+          >
+            {registrations.map((item) => {
+              const name = courses.find((courseItem) => courseItem.id === item.courseId)?.name ?? item.courseId;
+              return (
+                <option key={item.id} value={item.courseId}>
+                  {name}
+                </option>
+              );
+            })}
+          </select>
+        </label>
+        <label className="block text-[11px] font-semibold text-[#475569]">
+          Examination Semester
+          <select
+            value={semester}
+            onChange={(event) => onSemester(event.target.value)}
+            className="mt-1 w-full min-h-[42px] rounded-md border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-normal text-[#0F172A]"
+          >
+            <option value="">Select semester</option>
+            {availableSemesters.map((item) => (
+              <option key={item} value={item}>{item}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {!semester ? (
+        <div className="rounded-md border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-3 text-xs text-[#64748B]">
+          Select your enrolled course and semester to load mapped Theory &amp; Practical subjects before submitting your exam form.
+        </div>
+      ) : (
+        <div className="rounded-md border border-[#E2E8F0] bg-white overflow-hidden">
+          <div className="px-3 py-2 bg-[#F8FAFC] border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="font-semibold text-[#0F294A]">
+              Mapped Theory &amp; Practical Subjects — {semester} ({mappedPapers.length} papers)
+            </span>
+            <span className="font-mono text-[#475569] tabular-nums">Total Credits: {totalCredits}</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[#E2E8F0] text-[11px] text-[#64748B]">
+                  <th className="py-2 px-3">Code</th>
+                  <th className="py-2 px-3">Subject Name</th>
+                  <th className="py-2 px-3">Type</th>
+                  <th className="py-2 px-3 text-right">Credits</th>
+                  <th className="py-2 px-3">Exam Date &amp; Slot</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0]">
+                {mappedPapers.map((paper) => (
+                  <tr key={paper.code}>
+                    <td className="py-2 px-3 font-mono font-semibold text-[#0F294A] whitespace-nowrap">{paper.code}</td>
+                    <td className="py-2 px-3 font-medium text-[#0F172A]">{paper.name}</td>
+                    <td className="py-2 px-3 text-[#475569] whitespace-nowrap">{paper.examType}</td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums">{paper.credits}</td>
+                    <td className="py-2 px-3 font-mono text-[11px] text-[#475569] whitespace-nowrap">
+                      {paper.examDate} · {paper.slot}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <label className="flex items-start gap-2 px-3 py-2.5 bg-[#F8FAFC] border-t border-[#E2E8F0] text-xs text-[#334155] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={subjectsVerified}
+              onChange={(e) => setSubjectsVerified(e.target.checked)}
+              className="mt-0.5 rounded border-[#94A3B8]"
+            />
+            <span>
+              I verify that the {mappedPapers.length} mapped {semester} subjects ({totalCredits} credits) match my university enrolment for Hall Ticket generation.
+            </span>
+          </label>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-end gap-2.5">
+        <label className="text-[11px] font-semibold text-[#475569]">
+          Attendance %
+          <input
+            type="number"
+            min="40"
+            max="100"
+            value={attendance}
+            onChange={(event) => onAttendance(event.target.value)}
+            className="mt-1 w-24 min-h-[42px] rounded-md border border-[#CBD5E1] px-3 py-2 text-xs font-mono"
+          />
+        </label>
+        <button
+          type="button"
+          disabled={!semester || mappedPapers.length === 0 || !subjectsVerified || !registration}
+          onClick={() =>
+            registration &&
+            onSubmit(
+              registration,
+              mappedPapers.map((p) => `${p.code} ${p.name} (${p.examType})`)
+            )
+          }
+          className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F294A] rounded-md disabled:opacity-40 cursor-pointer"
+        >
+          <CreditCard className="w-3.5 h-3.5" />
+          Submit form &amp; pay fee
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function StudentTicketActions({
+  ticket,
+  universities,
+  colleges,
+  onComment,
+  onFeedback,
+}: {
+  ticket: GrievanceTicket;
+  universities: { id: string; name: string }[];
+  colleges: { id: string; name: string }[];
+  onComment: (message: string) => void;
+  onFeedback: (rating: number, comment: string, action: 'close' | 'reopen') => void;
+}) {
+  const [note, setNote] = useState('');
+  const [rating, setRating] = useState(5);
+  const [feedback, setFeedback] = useState('');
+  const university = universities.find((item) => item.id === ticket.universityId);
+  const college = colleges.find((item) => item.id === ticket.collegeId);
+  const tier = getTierFromEscalationLevel(ticket.escalationLevel ?? 0);
+  const ageDays = Math.max(0, Math.floor((Date.now() - new Date(ticket.createdAt).getTime()) / 86400000));
+  const steps = ['Submitted', 'Assigned', 'In Progress', 'Resolved', 'Closed'];
+  const currentStepIdx =
+    ticket.status === 'Closed'
+      ? 4
+      : ticket.status === 'Resolved'
+        ? 3
+        : ticket.status === 'In Progress' || ticket.status === 'Escalated' || ticket.status === 'Reopened'
+          ? 2
+          : ticket.status === 'Assigned'
+            ? 1
+            : 0;
+
+  return (
+    <div className="space-y-3 text-xs pt-2 border-t border-[#E2E8F0]">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[#475569]">
+        <span>{university?.name ?? ticket.universityId} · {college?.name ?? ticket.collegeId}</span>
+        <span className="font-mono text-[11px] font-semibold text-[#0F294A]">
+          Tier: {tier} Authority
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#64748B] font-mono">
+        <span>Ageing: {ageDays}d</span>
+        <span>Expected Resolution: {ticket.slaDeadline ? formatDateDDMMYYYY(ticket.slaDeadline) : 'Within SLA'}</span>
+        {ticket.assignedToName && <span>Nodal Officer: {ticket.assignedToName}</span>}
+      </div>
+
+      {/* Compact Timeline Stepper */}
+      <div className="grid grid-cols-5 gap-1 pt-0.5">
+        {steps.map((label, idx) => {
+          const done = idx <= currentStepIdx;
+          return (
+            <div key={label} className="space-y-1">
+              <div className={`h-1.5 rounded-full ${done ? 'bg-[#0F294A]' : 'bg-[#E2E8F0]'}`} />
+              <div className={`text-[10px] truncate ${done ? 'font-semibold text-[#0F294A]' : 'text-[#94A3B8]'}`}>
+                {label}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {ticket.resolutionSummary && (
+        <div className="rounded-md border border-[#BBF7D0] bg-[#F0FDF4] px-3 py-2 text-xs text-[#166534]">
+          <strong>Official Resolution:</strong> {ticket.resolutionSummary}
+          {ticket.resolutionProofRef && (
+            <span className="block font-mono text-[11px] text-[#15803D] mt-0.5">
+              Order / Proof Ref: {ticket.resolutionProofRef}
+            </span>
+          )}
+        </div>
+      )}
+
+      {ticket.status !== 'Closed' && (
+        <div className="flex gap-2">
+          <input
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            placeholder="Reply to assigned grievance officer..."
+            className="flex-1 min-h-[38px] rounded-md border border-[#CBD5E1] px-2.5 text-xs"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              if (!note.trim()) return;
+              onComment(note.trim());
+              setNote('');
+            }}
+            className="min-h-[38px] px-3.5 rounded-md bg-[#0F294A] text-white text-[11px] font-semibold cursor-pointer"
+          >
+            Reply
+          </button>
+        </div>
+      )}
+
+      {ticket.status === 'Resolved' && !ticket.studentFeedback && (
+        <div className="rounded-md border border-[#CBD5E1] bg-[#F8FAFC] p-3 space-y-2.5">
+          <div className="font-semibold text-[#0F294A]">Rate Resolution &amp; Confirm Closure</div>
+          <div className="flex items-center gap-1.5">
+            {[1, 2, 3, 4, 5].map((value) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setRating(value)}
+                aria-label={`Rate ${value} stars`}
+                className="p-1 cursor-pointer"
+              >
+                <Star
+                  className={`w-5 h-5 ${
+                    value <= rating ? 'fill-[#D97706] text-[#D97706]' : 'text-[#CBD5E1]'
+                  }`}
+                />
+              </button>
+            ))}
+            <span className="font-mono text-xs font-semibold text-[#0F294A] ml-1">{rating} / 5</span>
+          </div>
+          <textarea
+            rows={2}
+            value={feedback}
+            onChange={(event) => setFeedback(event.target.value)}
+            placeholder="Share your feedback or explain why this ticket should be reopened..."
+            className="w-full rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
+          />
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => onFeedback(rating, feedback.trim() || 'Issue resolved satisfactorily.', 'close')}
+              className="min-h-[36px] px-3.5 rounded-md bg-[#15803D] text-white text-[11px] font-semibold hover:bg-[#166534] cursor-pointer"
+            >
+              Confirm &amp; Close Ticket
+            </button>
+            <button
+              type="button"
+              onClick={() => onFeedback(rating, feedback.trim() || 'Issue persists; requesting further review.', 'reopen')}
+              className="min-h-[36px] px-3.5 rounded-md border border-[#B91C1C] text-[#B91C1C] bg-white text-[11px] font-semibold hover:bg-[#FEF2F2] cursor-pointer"
+            >
+              Not Satisfied — Reopen
+            </button>
+          </div>
+        </div>
+      )}
+
+      {ticket.studentFeedback && (
+        <p className="text-[#15803D] font-medium">
+          Student Satisfaction Recorded: {ticket.studentFeedback.rating}/5 ★ — {ticket.studentFeedback.comment}
+        </p>
+      )}
+    </div>
+  );
+}
 
 const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'application/pdf']);
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -85,6 +405,8 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
     submitRevaluationRequest,
     createRefundRequest,
     createGrievanceTicket,
+    updateGrievanceTicket,
+    submitGrievanceFeedback,
     payPromotionFee,
     getVisibleNotifications,
     notify,
@@ -163,6 +485,7 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
   const [printAdmit, setPrintAdmit] = useState<ExamApplication | null>(null);
   const [printMarksheet, setPrintMarksheet] = useState<ExamApplication | null>(null);
   const [printReceipt, setPrintReceipt] = useState<PaymentTransaction | null>(null);
+  const [printAck, setPrintAck] = useState<AdmissionApplication | null>(null);
   const [inspectApp, setInspectApp] = useState<AdmissionApplication | null>(null);
 
   useEffect(() => {
@@ -234,12 +557,14 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
   const [uploadedDocs, setUploadedDocs] = useState<UploadedDocument[]>([]);
   const [uploadError, setUploadError] = useState('');
   const [wizardError, setWizardError] = useState('');
+  const [eligibilityChecked, setEligibilityChecked] = useState(false);
   const [correctionAppId, setCorrectionAppId] = useState<string | null>(null);
   const [correctionNote, setCorrectionNote] = useState('');
   const [correctionMarks, setCorrectionMarks] = useState('');
 
   // Exam & Revaluation State
-  const [examSemester, setExamSemester] = useState('Semester II');
+  const [examCourseId, setExamCourseId] = useState('');
+  const [examSemester, setExamSemester] = useState('');
   const [examAttendance, setExamAttendance] = useState('84');
   const [revalExamId, setRevalExamId] = useState<string | null>(null);
   const [revalSubject, setRevalSubject] = useState('');
@@ -567,6 +892,12 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
     activeSession,
   ]);
 
+  useEffect(() => {
+    setEligibilityChecked(false);
+  }, [appMarks, appStream, appQualExam, appSubjectsText, preferences]);
+
+  const eligibilityPassed = eligibilityChecked && preferenceEvaluations.length > 0 && preferenceEvaluations.every((item) => item.evalRes.eligible);
+
   const handleSubmitNewApplication = () => {
     setWizardError('');
     const marksNum = Number(appMarks);
@@ -614,21 +945,29 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
   };
 
   const journeySteps = [
-    { label: 'Account & OTP', done: true },
-    { label: 'Profile & ABC ID', done: Boolean(studentProfile.abcId) },
-    { label: 'Application & Fee', done: myApplications.length > 0 },
+    { label: 'Account', detail: 'OTP registration', done: true },
+    { label: 'Profile', detail: 'Personal and academic', done: Boolean(studentProfile.abcId) },
+    { label: 'Application', detail: 'Preferences and fee', done: myApplications.length > 0 },
     {
-      label: 'Scrutiny & Merit',
+      label: 'Scrutiny',
+      detail: 'Eligibility and merit',
       done: myApplications.some((a) => ['eligible', 'merit_selected', 'admission_confirmed', 'registered'].includes(a.status)),
     },
     {
-      label: 'Admission Confirmed',
+      label: 'Admission',
+      detail: 'Seat confirmation',
       done: myApplications.some((a) => ['admission_confirmed', 'registered'].includes(a.status)),
     },
-    { label: 'Univ. Registration', done: myRegistrations.length > 0 },
-    { label: 'Exams & Results', done: myExamApps.length > 0 },
+    { label: 'Registration', detail: 'University number', done: myRegistrations.length > 0 },
+    { label: 'Examination', detail: 'Form and result', done: myExamApps.length > 0 },
   ];
   const completedMilestones = journeySteps.filter((s) => s.done).length;
+  const currentJourneyIndex = journeySteps.findIndex((step) => !step.done);
+  const pendingPaymentsTotal = myPayments
+    .filter((p) => p.status === 'Pending')
+    .reduce((sum, payment) => sum + payment.amount, 0);
+  const failedPaymentCount = myPayments.filter((p) => p.status === 'Failed').length;
+  const refundedPaymentCount = myPayments.filter((p) => p.status === 'Refunded').length;
   const verifiedPaymentsTotal = myPayments
     .filter((p) => p.status === 'Verified')
     .reduce((s, p) => s + p.amount, 0);
@@ -811,40 +1150,62 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
             </div>
 
             {/* 7-Milestone Lifecycle Progress */}
-            <div className="p-5 sm:p-6 bg-[#F8FAFC]/60 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-[#0F294A]">Academic Lifecycle Progress</span>
-                <span className="font-mono tabular-nums text-[#475569]">
-                  {completedMilestones} of {journeySteps.length} milestones completed
+            <div className="p-5 sm:p-6 bg-[#F7F8FB] space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <div>
+                  <div className="text-sm font-semibold text-[#0F294A]">Admission service progress</div>
+                  <p className="text-xs text-[#64748B] mt-0.5">
+                    Account, application, scrutiny, merit, confirmation, registration, and examination.
+                  </p>
+                </div>
+                <span className="font-mono tabular-nums text-xs text-[#64748B]">
+                  {completedMilestones} of {journeySteps.length} complete
                 </span>
               </div>
               <div className="h-1.5 w-full rounded-full bg-[#E2E8F0] overflow-hidden">
                 <div
-                  className="h-full bg-[#15803D] transition-all duration-300"
+                  className="h-full bg-[#0F294A] transition-all duration-300"
                   style={{ width: `${Math.round((completedMilestones / journeySteps.length) * 100)}%` }}
                 />
               </div>
-              <div className="flex lg:grid lg:grid-cols-7 gap-2 overflow-x-auto pb-1 lg:pb-0">
-                {journeySteps.map((st, idx) => (
-                  <div
-                    key={st.label}
-                    className={`min-w-[138px] lg:min-w-0 px-3 py-2.5 rounded-md border text-xs shrink-0 ${
-                      st.done
-                        ? 'border-[#15803D]/30 bg-white text-[#14532D]'
-                        : 'border-[#E2E8F0] bg-white/70 text-[#64748B]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 font-semibold">
-                      <CheckCircle2
-                        className={`w-3.5 h-3.5 shrink-0 ${st.done ? 'text-[#15803D]' : 'text-[#CBD5E1]'}`}
-                      />
-                      <span className="truncate">
-                        {idx + 1}. {st.label}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <ol className="flex lg:grid lg:grid-cols-7 gap-2 overflow-x-auto pb-1 lg:pb-0">
+                {journeySteps.map((st, idx) => {
+                  const isCurrent = idx === currentJourneyIndex;
+                  return (
+                    <li
+                      key={st.label}
+                      className={`min-w-[148px] lg:min-w-0 px-3 py-3 rounded-lg border shrink-0 ${
+                        st.done
+                          ? 'border-[#BBF7D0] bg-white'
+                          : isCurrent
+                            ? 'border-[#0F294A] bg-white'
+                            : 'border-[#E2E8F0] bg-white/80'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-semibold ${
+                            st.done
+                              ? 'bg-[#15803D] text-white'
+                              : isCurrent
+                                ? 'bg-[#C2571A] text-white'
+                                : 'bg-[#EEF4FA] text-[#64748B]'
+                          }`}
+                        >
+                          {st.done ? <CheckCircle2 className="w-3.5 h-3.5" /> : idx + 1}
+                        </span>
+                        <span className={`text-xs font-semibold truncate ${st.done || isCurrent ? 'text-[#0F294A]' : 'text-[#64748B]'}`}>
+                          {st.label}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-[11px] text-[#64748B] leading-snug">{st.detail}</p>
+                      <p className={`mt-1 text-[11px] font-semibold ${st.done ? 'text-[#15803D]' : isCurrent ? 'text-[#C2571A]' : 'text-[#94A3B8]'}`}>
+                        {st.done ? 'Completed' : isCurrent ? 'Current step' : 'Upcoming'}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ol>
             </div>
           </div>
 
@@ -1366,6 +1727,15 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
 
                           <button
                             type="button"
+                            onClick={() => setPrintAck(app)}
+                            className="flex-1 sm:flex-initial min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0F294A] border border-[#CBD5E1] bg-white rounded-md hover:bg-[#EEF4FA] transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>Acknowledgement</span>
+                          </button>
+
+                          <button
+                            type="button"
                             onClick={() => setInspectApp(app)}
                             className="flex-1 sm:flex-initial min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0F294A] border border-[#CBD5E1] bg-white rounded-md hover:bg-[#EEF4FA] transition-colors cursor-pointer whitespace-nowrap"
                           >
@@ -1376,11 +1746,14 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                           {app.status === 'merit_selected' && (
                             <button
                               type="button"
-                              onClick={() => confirmStudentAdmission(app.id, 'UPI')}
+                              onClick={() => {
+                                const reg = confirmStudentAdmission(app.id, 'UPI', { autoIssuePrn: true });
+                                if (reg) setPrintReg(reg);
+                              }}
                               className="flex-1 sm:flex-initial min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#15803D] rounded-md hover:bg-[#166534] transition-colors cursor-pointer whitespace-nowrap"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Confirm Admission</span>
+                              <span>Selected in Merit List — Complete Admission</span>
                             </button>
                           )}
 
@@ -1466,6 +1839,14 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                             )}
                             <button
                               type="button"
+                              onClick={() => setPrintAck(app)}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#0F294A] border border-[#CBD5E1] rounded hover:bg-[#EEF4FA] cursor-pointer"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                              <span>Receipt</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => setInspectApp(app)}
                               className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#0F294A] border border-[#CBD5E1] rounded hover:bg-[#EEF4FA] cursor-pointer"
                             >
@@ -1475,10 +1856,13 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                             {app.status === 'merit_selected' && (
                               <button
                                 type="button"
-                                onClick={() => confirmStudentAdmission(app.id, 'UPI')}
+                                onClick={() => {
+                                  const reg = confirmStudentAdmission(app.id, 'UPI', { autoIssuePrn: true });
+                                  if (reg) setPrintReg(reg);
+                                }}
                                 className="min-h-[34px] px-3 py-1 text-xs font-semibold text-white bg-[#15803D] rounded hover:bg-[#166534] cursor-pointer"
                               >
-                                Confirm
+                                Complete Admission
                               </button>
                             )}
                             {['submitted', 'under_scrutiny', 'correction_required'].includes(app.status) && (
@@ -1571,6 +1955,36 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
 
       {/* SECTION: NEW ADMISSION APPLICATION WIZARD */}
       {activeSection === 'application' && (
+        <div className="space-y-6">
+          <div className="rounded-lg border border-[#E2E8F0] bg-white overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-[#0F294A]">My admission applications</h2>
+                <p className="text-xs text-[#64748B] mt-0.5">Application number and acknowledgement for every submitted form.</p>
+              </div>
+              <span className="text-xs font-mono text-[#475569]">{allMyApplications.length} on record</span>
+            </div>
+            {allMyApplications.length === 0 ? (
+              <p className="px-5 py-8 text-sm text-[#64748B]">No application has been submitted yet. Complete the eligibility check below, then file the form.</p>
+            ) : (
+              <div className="divide-y divide-[#E2E8F0]">
+                {allMyApplications.map((app) => {
+                  const course = state.courses.find((item) => item.id === (app.allottedCourseId ?? app.preferences[0]?.courseId));
+                  const college = state.colleges.find((item) => item.id === (app.allottedCollegeId ?? app.preferences[0]?.collegeId));
+                  return (
+                    <div key={app.id} className="px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-sm font-semibold text-[#0F294A] font-mono">{app.id}</div>
+                        <div className="text-xs text-[#475569] mt-0.5">{course?.name ?? 'Course'} · {college?.name ?? 'College'}</div>
+                        <div className="text-[11px] text-[#64748B] mt-1">Acknowledgement issued {formatDateDDMMYYYY(app.submittedAt)} · {formatSessionShort(app.sessionId)} · Fee {app.paymentStatus}</div>
+                      </div>
+                      <StatusText status={app.status} />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         <div className="rounded-lg border border-[#E2E8F0] bg-white p-5 sm:p-6 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E2E8F0]">
             <div>
@@ -1589,7 +2003,15 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                 <button
                   key={item.s}
                   type="button"
-                  onClick={() => setWizardStep(item.s as 1 | 2 | 3 | 4)}
+                  onClick={() => {
+                    if (item.s > 1 && !eligibilityPassed) {
+                      setWizardError('Check eligibility and pass it before continuing the application.');
+                      setWizardStep(1);
+                      return;
+                    }
+                    setWizardError('');
+                    setWizardStep(item.s as 1 | 2 | 3 | 4);
+                  }}
                   className={`min-h-[38px] px-3 py-1.5 rounded font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     wizardStep === item.s ? 'bg-[#0F294A] text-white' : 'text-[#475569] hover:text-[#0F172A]'
                   }`}
@@ -1689,14 +2111,39 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                   className="w-full min-h-[42px] rounded-md border border-[#CBD5E1] px-3 py-2 text-sm"
                 />
               </div>
-              <div className="md:col-span-2 flex justify-end pt-2">
+              <div className="md:col-span-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
+                <div>
+                  <div className="text-sm font-semibold text-[#0F294A]">Eligibility check</div>
+                  <p className="text-xs text-[#64748B] mt-1">This runs before the application can continue. It uses the marks, stream, subjects, and the first university, college, and course preference.</p>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setWizardStep(2)}
-                  className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 text-xs font-semibold text-white bg-[#0F294A] rounded-md hover:bg-[#163A66] cursor-pointer"
+                  onClick={() => {
+                    setEligibilityChecked(true);
+                    const failed = preferenceEvaluations.find((item) => !item.evalRes.eligible);
+                    setWizardError(failed ? failed.evalRes.summary : '');
+                  }}
+                  className="min-h-[40px] px-4 rounded-md border border-[#0F294A] text-xs font-semibold text-[#0F294A] cursor-pointer"
                 >
-                  Continue to Preferences & Live Rule Check
+                  Check eligibility
                 </button>
+                {eligibilityChecked && (
+                  <p className={`text-xs ${eligibilityPassed ? 'text-[#15803D]' : 'text-[#991B1B]'}`}>
+                    {eligibilityPassed
+                      ? preferenceEvaluations.map((item) => item.evalRes.summary).join(' ')
+                      : preferenceEvaluations.find((item) => !item.evalRes.eligible)?.evalRes.summary}
+                  </p>
+                )}
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={!eligibilityPassed}
+                    onClick={() => setWizardStep(2)}
+                    className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 text-xs font-semibold text-white bg-[#0F294A] rounded-md hover:bg-[#163A66] disabled:opacity-40 cursor-pointer"
+                  >
+                    Continue to preferences
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -1952,10 +2399,11 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                   </button>
                   <button
                     type="button"
+                    disabled={!eligibilityPassed}
                     onClick={() => setWizardStep(3)}
-                    className="min-h-[42px] px-5 py-2.5 text-xs font-semibold text-white bg-[#0F294A] rounded-md cursor-pointer"
+                    className="min-h-[42px] px-5 py-2.5 text-xs font-semibold text-white bg-[#0F294A] rounded-md disabled:opacity-40 cursor-pointer"
                   >
-                    Continue to Documents
+                    Continue to documents
                   </button>
                 </div>
               </div>
@@ -2084,6 +2532,7 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
               </div>
             </div>
           )}
+        </div>
         </div>
       )}
 
@@ -2335,46 +2784,25 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                     </p>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 lg:flex items-end gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[#475569] mb-1">Semester</label>
-                    <select
-                      value={examSemester}
-                      onChange={(e) => setExamSemester(e.target.value)}
-                      className="w-full min-h-[42px] rounded-md border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
-                    >
-                      <option value="Semester II">Semester II</option>
-                      <option value="Semester III">Semester III</option>
-                      <option value="Semester IV">Semester IV</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[#475569] mb-1">Attendance %</label>
-                    <input
-                      type="number"
-                      min="40"
-                      max="100"
-                      value={examAttendance}
-                      onChange={(e) => setExamAttendance(e.target.value)}
-                      className="w-full lg:w-24 min-h-[42px] rounded-md border border-[#CBD5E1] px-3 py-2 text-xs font-mono tabular-nums"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      submitExamForm({
-                        registration: myRegistrations[0],
-                        semester: examSemester,
-                        attendancePercent: Number(examAttendance) || 80,
-                        method: 'UPI',
-                      })
-                    }
-                    className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#C2571A] rounded-md hover:bg-[#9E4312] cursor-pointer whitespace-nowrap"
-                  >
-                    <CreditCard className="w-3.5 h-3.5" />
-                    <span>Submit Form & Pay Fee</span>
-                  </button>
-                </div>
+                <ExamFormFields
+                  registrations={myRegistrations}
+                  courses={state.courses}
+                  courseId={examCourseId}
+                  semester={examSemester}
+                  attendance={examAttendance}
+                  onCourseId={setExamCourseId}
+                  onSemester={setExamSemester}
+                  onAttendance={setExamAttendance}
+                  onSubmit={(registration, subjects) =>
+                    submitExamForm({
+                      registration,
+                      semester: examSemester,
+                      attendancePercent: Number(examAttendance) || 80,
+                      method: 'UPI',
+                      subjects,
+                    })
+                  }
+                />
               </div>
             </div>
           )}
@@ -2676,6 +3104,29 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
 
       {/* SECTION: PAYMENTS & RECEIPTS */}
       {activeSection === 'payments' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-lg border border-[#E2E8F0] bg-white px-4 py-3">
+              <div className="text-xs text-[#64748B]">Settled</div>
+              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#0F294A]">
+                INR {verifiedPaymentsTotal.toLocaleString('en-IN')}
+              </div>
+            </div>
+            <div className="rounded-lg border border-[#E2E8F0] bg-white px-4 py-3">
+              <div className="text-xs text-[#64748B]">Pending confirmation</div>
+              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#92400E]">
+                INR {pendingPaymentsTotal.toLocaleString('en-IN')}
+              </div>
+            </div>
+            <div className="rounded-lg border border-[#E2E8F0] bg-white px-4 py-3">
+              <div className="text-xs text-[#64748B]">Failed attempts</div>
+              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#991B1B]">{failedPaymentCount}</div>
+            </div>
+            <div className="rounded-lg border border-[#E2E8F0] bg-white px-4 py-3">
+              <div className="text-xs text-[#64748B]">Refunded</div>
+              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#0F294A]">{refundedPaymentCount}</div>
+            </div>
+          </div>
         <div className="rounded-lg border border-[#E2E8F0] bg-white overflow-hidden">
           <AdaptiveCollectionBar
             title="Payment Receipts & Refund Requests"
@@ -2908,6 +3359,7 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
             </ModalDialog>
           )}
         </div>
+        </div>
       )}
 
       {/* SECTION: GRIEVANCES & HELPDESK */}
@@ -2924,6 +3376,34 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
               </div>
             </div>
             <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A] mb-1">University</label>
+                <select
+                  value={grievanceForm.universityId}
+                  onChange={(e) => {
+                    const universityId = e.target.value;
+                    const college = state.colleges.find((item) => item.universityId === universityId && item.active);
+                    setGrievanceForm({ ...grievanceForm, universityId, collegeId: college?.id ?? '' });
+                  }}
+                  className="w-full min-h-[42px] rounded-md border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
+                >
+                  {state.universities.filter((item) => item.active).map((item) => (
+                    <option key={item.id} value={item.id}>{item.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A] mb-1">College</label>
+                <select
+                  value={grievanceForm.collegeId}
+                  onChange={(e) => setGrievanceForm({ ...grievanceForm, collegeId: e.target.value })}
+                  className="w-full min-h-[42px] rounded-md border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
+                >
+                  {state.colleges.filter((item) => item.universityId === grievanceForm.universityId && item.active).map((item) => (
+                    <option key={item.id} value={item.id}>{item.name}</option>
+                  ))}
+                </select>
+              </div>
               <div>
                 <label className="block text-xs font-semibold text-[#0F172A] mb-1">Category</label>
                 <select
@@ -2967,6 +3447,10 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
               <button
                 type="button"
                 onClick={() => {
+                  if (!grievanceForm.universityId || !grievanceForm.collegeId) {
+                    notify('Select the university and college this grievance belongs to.', 'warning');
+                    return;
+                  }
                   if (!grievanceForm.subject.trim() || !grievanceForm.description.trim()) {
                     notify('Enter both subject and description to log a grievance.', 'warning');
                     return;
@@ -3073,15 +3557,30 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
                         <span>SLA {g.slaHoursRemaining}h left</span>
                       </span>
                     </div>
-                    {g.comments.length > 0 && (
+                    {g.comments.filter((c) => !c.isInternal).length > 0 && (
                       <div className="pt-2 border-t border-[#E2E8F0] space-y-1.5">
-                        {g.comments.map((c) => (
-                          <div key={c.id} className="text-xs text-[#334155] bg-[#F8FAFC] px-3 py-2 rounded">
-                            <strong className="text-[#0F294A]">{c.authorName}:</strong> {c.message}
-                          </div>
-                        ))}
+                        {g.comments
+                          .filter((c) => !c.isInternal)
+                          .map((c) => (
+                            <div key={c.id} className="text-xs text-[#334155] bg-[#F8FAFC] px-3 py-2 rounded">
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-[#64748B] mb-0.5">
+                                <strong className="text-[#0F294A]">{c.authorName}</strong>
+                                <span className="font-mono">{formatDateTimeDDMMYYYY(c.createdAt)}</span>
+                              </div>
+                              <div>{c.message}</div>
+                            </div>
+                          ))}
                       </div>
                     )}
+                    <StudentTicketActions
+                      ticket={g}
+                      universities={state.universities}
+                      colleges={state.colleges}
+                      onComment={(message) => updateGrievanceTicket(g.id, {}, message)}
+                      onFeedback={(rating, comment, action) =>
+                        submitGrievanceFeedback(g.id, rating, comment, action)
+                      }
+                    />
                   </article>
                 ))}
               </div>
@@ -3843,6 +4342,23 @@ export const StudentPortalViews: React.FC<StudentSectionProps> = ({ activeSectio
           payment={printReceipt}
           university={state.universities.find((u) => u.id === printReceipt.universityId)}
           onClose={() => setPrintReceipt(null)}
+        />
+      )}
+      {printAck && (
+        <ApplicationAcknowledgementModal
+          application={printAck}
+          student={studentProfile}
+          university={state.universities.find(
+            (u) => u.id === (printAck.allottedUniversityId ?? printAck.preferences[0]?.universityId)
+          )}
+          college={state.colleges.find(
+            (c) => c.id === (printAck.allottedCollegeId ?? printAck.preferences[0]?.collegeId)
+          )}
+          course={state.courses.find(
+            (c) => c.id === (printAck.allottedCourseId ?? printAck.preferences[0]?.courseId)
+          )}
+          payment={state.payments.find((p) => p.referenceId === printAck.id)}
+          onClose={() => setPrintAck(null)}
         />
       )}
     </div>

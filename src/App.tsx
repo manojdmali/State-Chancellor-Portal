@@ -4,17 +4,38 @@ import { PublicPortal } from './components/PublicPortal';
 import { WorkspaceShell } from './components/WorkspaceShell';
 import { AuthModal } from './components/AuthModal';
 import { OfflineIndicator } from './components/PWAControls';
+import { StudentSuperApp } from './superapp/StudentSuperApp';
 
 const PortalRouter: React.FC = () => {
   const { currentUser, toast } = usePortal();
   const [authModalTab, setAuthModalTab] = useState<'roles' | 'login' | 'register' | 'recovery' | null>(null);
+  const [studentApp, setStudentApp] = useState(() => new URLSearchParams(window.location.search).get('app') === 'student');
+
+  function openStudentApp() {
+    const url = new URL(window.location.href);
+    url.searchParams.set('app', 'student');
+    window.history.replaceState({}, '', `${url.pathname}${url.search}`);
+    setStudentApp(true);
+  }
+
+  function closeStudentApp() {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('app');
+    const search = url.searchParams.toString();
+    window.history.replaceState({}, '', `${url.pathname}${search ? `?${search}` : ''}`);
+    setStudentApp(false);
+  }
+
+  if (studentApp) {
+    return <StudentSuperApp onExit={closeStudentApp} />;
+  }
 
   return (
     <>
       {currentUser ? (
-        <WorkspaceShell />
+        <WorkspaceShell onOpenStudentApp={openStudentApp} />
       ) : (
-        <PublicPortal onOpenAuth={(tab = 'roles') => setAuthModalTab(tab)} />
+        <PublicPortal onOpenAuth={(tab = 'roles') => setAuthModalTab(tab)} onOpenStudentApp={openStudentApp} />
       )}
 
       {authModalTab && (

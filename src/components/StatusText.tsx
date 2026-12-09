@@ -39,6 +39,8 @@ const WARNING = new Set([
   'held',
   'correction requested',
   'approved for re-check',
+  'assigned',
+  'reopened',
 ]);
 
 const DANGER = new Set(['rejected', 'failed', 'escalated', 'critical', 'refunded', 're-appear']);

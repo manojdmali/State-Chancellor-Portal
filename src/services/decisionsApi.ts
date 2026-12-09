@@ -9,8 +9,13 @@ import {
   StudentProfile,
 } from '../types/portal';
 
+function apiUrl(path: string): string {
+  const base = (import.meta.env.BASE_URL || '/').replace(/\/$/, '');
+  return `${base}${path}`;
+}
+
 async function postDecision<T>(endpoint: string, payload: unknown): Promise<T> {
-  const response = await fetch(endpoint, {
+  const response = await fetch(apiUrl(endpoint), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

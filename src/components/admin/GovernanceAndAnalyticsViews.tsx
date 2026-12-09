@@ -423,7 +423,7 @@ export const AnalyticsDashboardView: React.FC<DetailNavProps> = ({ onOpenDetail 
           >
             {ACADEMIC_YEAR_OPTIONS.map((opt) => (
               <option key={opt.id} value={opt.id}>
-                AY {opt.label}
+                {opt.shortLabel}
               </option>
             ))}
           </select>
@@ -3931,7 +3931,7 @@ export const MasterGovernanceView: React.FC<DetailNavProps> = ({ onOpenDetail })
                     >
                       {ACADEMIC_YEAR_OPTIONS.filter((o) => o.id !== 'ALL').map((opt) => (
                         <option key={opt.id} value={opt.id}>
-                          AY {opt.label}
+                          {opt.shortLabel}
                         </option>
                       ))}
                     </select>
@@ -4073,7 +4073,7 @@ export const MasterGovernanceView: React.FC<DetailNavProps> = ({ onOpenDetail })
                     >
                       {ACADEMIC_YEAR_OPTIONS.filter((o) => o.id !== 'ALL').map((opt) => (
                         <option key={opt.id} value={opt.id}>
-                          AY {opt.label}
+                          {opt.shortLabel}
                         </option>
                       ))}
                     </select>
@@ -4245,7 +4245,7 @@ export const NoticesPublisherView: React.FC = () => {
               >
                 {ACADEMIC_YEAR_OPTIONS.filter((o) => o.id !== 'ALL').map((opt) => (
                   <option key={opt.id} value={opt.id}>
-                    AY {opt.label}
+                    {opt.shortLabel}
                   </option>
                 ))}
               </select>
@@ -4357,7 +4357,7 @@ export const NoticesPublisherView: React.FC = () => {
             >
               {ACADEMIC_YEAR_OPTIONS.map((opt) => (
                 <option key={opt.id} value={opt.id}>
-                  AY {opt.label}
+                  {opt.shortLabel}
                 </option>
               ))}
             </select>

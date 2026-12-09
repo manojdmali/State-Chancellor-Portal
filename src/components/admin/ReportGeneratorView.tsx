@@ -19,6 +19,7 @@ import { ROLE_LABELS } from '../../i18n/translations';
 import { PaginationBar } from '../PaginationBar';
 import { formatDateDDMMYYYY } from '../../utils/dateFormat';
 import { ACADEMIC_YEAR_OPTIONS, formatSessionShort } from '../../data/annualLifecycleSeed';
+import { computeGrievanceSlaAnalytics } from '../../utils/grievanceSla';
 
 type ReportTypeId =
   | 'seat_matrix'
@@ -143,6 +144,7 @@ export const ReportGeneratorView: React.FC = () => {
   const [selectedCourse, setSelectedCourse] = useState<string>('ALL');
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
+  const [grievanceBreakdown, setGrievanceBreakdown] = useState<'category' | 'university' | 'college'>('category');
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(10);
 
@@ -229,6 +231,7 @@ export const ReportGeneratorView: React.FC = () => {
     });
 
     const filteredGrievances = state.grievances.filter((g) => {
+      if (selectedSessionId !== 'ALL' && (g.sessionId ?? 'SES-2026-27') !== selectedSessionId) return false;
       if (effectiveUni !== 'ALL' && g.universityId !== effectiveUni) return false;
       if (effectiveCol !== 'ALL' && g.collegeId !== effectiveCol) return false;
       return inDateRange(g.createdAt);
@@ -552,65 +555,74 @@ export const ReportGeneratorView: React.FC = () => {
       }
 
       case 'grievance_sla': {
-        const categories = Array.from(new Set(filteredGrievances.map((g) => g.category)));
-        const rows = categories.map((cat) => {
-          const list = filteredGrievances.filter((g) => g.category === cat);
-          const open = list.filter((g) => g.status === 'Open' || g.status === 'In Progress').length;
-          const escalated = list.filter((g) => g.status === 'Escalated').length;
-          const resolved = list.filter((g) => g.status === 'Resolved' || g.status === 'Closed').length;
-          const critical = list.filter((g) => g.priority === 'Critical' || g.slaHoursRemaining <= 8).length;
-          const avgSla =
-            list.length > 0 ? Math.round(list.reduce((s, g) => s + g.slaHoursRemaining, 0) / list.length) : 0;
-          const earliestIso = list
-            .map((g) => g.slaDeadline)
-            .sort()[0];
-          const nextDeadline = earliestIso ? formatDateDDMMYYYY(earliestIso) : '—';
-          return {
-            category: cat,
-            queue: list[0]?.assignedQueue ?? 'Helpdesk Queue',
-            total: list.length,
-            open,
-            escalated,
-            resolved,
-            critical,
-            earliestDeadline: nextDeadline,
-            avgSlaHrs: `${avgSla}h`,
-          };
-        });
-        const totalResolved = filteredGrievances.filter((g) => g.status === 'Resolved' || g.status === 'Closed').length;
-        const totalEscalated = filteredGrievances.filter((g) => g.status === 'Escalated').length;
-        const complianceRate =
-          filteredGrievances.length > 0 ? Math.round((totalResolved / filteredGrievances.length) * 100) : 100;
+        const analytics = computeGrievanceSlaAnalytics(
+          filteredGrievances,
+          state.universities,
+          state.colleges,
+          state.grievanceSlaPolicies
+        );
+        const sourceRows =
+          grievanceBreakdown === 'university'
+            ? analytics.byUniversity
+            : grievanceBreakdown === 'college'
+              ? analytics.byCollege
+              : analytics.byCategory;
+
+        const dimLabel =
+          grievanceBreakdown === 'university'
+            ? 'University'
+            : grievanceBreakdown === 'college'
+              ? 'College / Institution'
+              : 'Grievance Category';
+
+        const rows = sourceRows.map((item) => ({
+          dimension: item.label,
+          total: item.total,
+          b03: item.bucket0to3,
+          b47: item.bucket4to7,
+          b815: item.bucket8to15,
+          b15p: item.bucket15Plus,
+          escalated: item.escalated,
+          resolved: item.resolved,
+          compliance: `${item.slaCompliancePct}%`,
+          avgDays: `${item.avgResolutionDays.toFixed(1)}d`,
+        }));
 
         return {
           columns: [
-            { key: 'category', label: 'Grievance Category', highlight: 'code' },
-            { key: 'queue', label: 'Assigned Desk Queue' },
-            { key: 'total', label: 'Total Tickets', align: 'right' },
-            { key: 'open', label: 'Open / Active', align: 'right' },
+            { key: 'dimension', label: dimLabel, highlight: 'code' },
+            { key: 'total', label: 'Total', align: 'right' },
+            { key: 'b03', label: '0–3 Days', align: 'right' },
+            { key: 'b47', label: '4–7 Days', align: 'right' },
+            { key: 'b815', label: '8–15 Days', align: 'right' },
+            { key: 'b15p', label: '15+ Overdue', align: 'right' },
             { key: 'escalated', label: 'Escalated', align: 'right' },
-            { key: 'resolved', label: 'Resolved', align: 'right' },
-            { key: 'critical', label: 'SLA Critical', align: 'right' },
-            { key: 'earliestDeadline', label: 'Next SLA Date', highlight: 'date' },
-            { key: 'avgSlaHrs', label: 'Avg SLA Rem.', align: 'right' },
+            { key: 'resolved', label: 'Resolved / Closed', align: 'right' },
+            { key: 'compliance', label: 'SLA Compliance', align: 'right' },
+            { key: 'avgDays', label: 'Avg Resolution', align: 'right' },
           ],
           rows,
           totalsRow: {
-            category: 'ALL DESKS',
-            queue: 'State & Institution Desks',
-            total: filteredGrievances.length,
-            open: rows.reduce((s, r) => s + Number(r.open), 0),
-            escalated: totalEscalated,
-            resolved: totalResolved,
-            critical: rows.reduce((s, r) => s + Number(r.critical), 0),
-            earliestDeadline: '—',
-            avgSlaHrs: `${complianceRate}% Closed`,
+            dimension: `CONSOLIDATED (${grievanceBreakdown.toUpperCase()})`,
+            total: analytics.total,
+            b03: analytics.ageingBuckets['0–3 Days'],
+            b47: analytics.ageingBuckets['4–7 Days'],
+            b815: analytics.ageingBuckets['8–15 Days'],
+            b15p: analytics.ageingBuckets['15+ Days Overdue'],
+            escalated: analytics.escalated,
+            resolved: analytics.resolvedOrClosed,
+            compliance: `${analytics.slaCompliancePct}%`,
+            avgDays: `${analytics.avgResolutionDays.toFixed(1)}d`,
           },
           kpis: [
-            { label: 'Total Tickets Logged', value: String(filteredGrievances.length), tone: 'navy' },
-            { label: 'Resolved / Closed', value: String(totalResolved), tone: 'emerald' },
-            { label: 'Escalated Tickets', value: String(totalEscalated), tone: 'saffron' },
-            { label: 'Resolution Ratio', value: `${complianceRate}%`, tone: 'amber' },
+            { label: 'SLA Compliance %', value: `${analytics.slaCompliancePct}%`, tone: 'emerald' },
+            { label: 'Avg Resolution Time', value: `${analytics.avgResolutionDays.toFixed(1)} Days`, tone: 'navy' },
+            { label: 'Escalated Cases', value: String(analytics.escalated), tone: 'saffron' },
+            {
+              label: '15+ Days Overdue',
+              value: String(analytics.ageingBuckets['15+ Days Overdue']),
+              tone: 'amber',
+            },
           ],
         };
       }
@@ -684,6 +696,7 @@ export const ReportGeneratorView: React.FC = () => {
     selectedCourse,
     dateFrom,
     dateTo,
+    grievanceBreakdown,
   ]);
 
   const safePage = Math.min(page, Math.max(1, Math.ceil(builtReport.rows.length / pageSize)));
@@ -841,7 +854,7 @@ export const ReportGeneratorView: React.FC = () => {
             >
               {ACADEMIC_YEAR_OPTIONS.map((opt) => (
                 <option key={opt.id} value={opt.id}>
-                  {opt.label}
+                  {opt.shortLabel}
                 </option>
               ))}
             </select>
@@ -935,6 +948,38 @@ export const ReportGeneratorView: React.FC = () => {
             />
           </div>
         </div>
+        {reportId === 'grievance_sla' && (
+          <div className="mt-3 pt-3 border-t border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-[#475569]">
+              Grievance SLA &amp; Ageing Breakdown Dimension:
+            </span>
+            <div className="inline-flex items-center gap-1 p-1 rounded bg-[#EEF2F6]">
+              {(
+                [
+                  { id: 'category', label: 'By Category' },
+                  { id: 'university', label: 'By University' },
+                  { id: 'college', label: 'By College' },
+                ] as const
+              ).map((dim) => (
+                <button
+                  key={dim.id}
+                  type="button"
+                  onClick={() => {
+                    setGrievanceBreakdown(dim.id);
+                    setPage(1);
+                  }}
+                  className={`min-h-[30px] px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+                    grievanceBreakdown === dim.id
+                      ? 'bg-white text-[#0F294A] shadow-xs'
+                      : 'text-[#475569]'
+                  }`}
+                >
+                  {dim.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Printable Official Report Document */}

@@ -21,6 +21,8 @@ export interface StudentAcademicInput {
   stream: string;
   qualifyingExam?: string;
   subjectsStudied?: string[];
+  dob?: string;
+  passingYear?: number;
 }
 
 /**
@@ -173,6 +175,40 @@ export function evaluateStudentEligibility(
         detail: `No subjects recorded; rule requires: ${rule.requiredSubjects.join(', ')}.`,
       });
     }
+  }
+
+  // 5. Age & Qualifying Year Window Check
+  if (input.dob || input.passingYear) {
+    const currentYear = 2026;
+    const isPgCourse = course?.level === 'PG' || course?.level === 'PhD';
+    let agePassed = true;
+    let ageDetail = '';
+
+    if (input.dob) {
+      const birthYear = Number(input.dob.slice(0, 4));
+      if (!Number.isNaN(birthYear) && birthYear > 1950) {
+        const age = currentYear - birthYear;
+        const minAge = isPgCourse ? 19 : 16;
+        const maxAge = isPgCourse ? 40 : 32;
+        agePassed = age >= minAge && age <= maxAge;
+        ageDetail = `Applicant age ${age} yrs (allowed ${minAge}–${maxAge} yrs)`;
+      }
+    }
+
+    let yearPassed = true;
+    let yearDetail = '';
+    if (input.passingYear) {
+      const gap = currentYear - input.passingYear;
+      yearPassed = input.passingYear <= currentYear && gap <= 8;
+      yearDetail = `Passing year ${input.passingYear} (${gap <= 8 && gap >= 0 ? 'within 8-yr gap norm' : 'exceeds admissible gap limit'})`;
+    }
+
+    const passed = agePassed && yearPassed;
+    checks.push({
+      label: 'Age & Passing Year Limits',
+      passed,
+      detail: [ageDetail, yearDetail].filter(Boolean).join(' · '),
+    });
   }
 
   const eligible = checks.every((c) => c.passed);

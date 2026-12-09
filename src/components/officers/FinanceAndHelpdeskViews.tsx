@@ -30,6 +30,16 @@ import { DetailRoute } from '../InnerDetailPages';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../../utils/dateFormat';
 import { StudentAvatar } from '../StudentAvatar';
 import { ACADEMIC_YEAR_OPTIONS, formatSessionShort } from '../../data/annualLifecycleSeed';
+import {
+  DEFAULT_GRIEVANCE_SLA_POLICIES,
+  NODAL_STAFF_OPTIONS,
+  computeGrievanceSlaAnalytics,
+  getAgeingBucket,
+  getNextEscalationTier,
+  getTicketAgeDays,
+  getTierFromEscalationLevel,
+} from '../../utils/grievanceSla';
+import { GrievanceTicket } from '../../types/portal';
 
 interface DetailNavProps {
   onOpenDetail?: (route: DetailRoute) => void;
@@ -142,7 +152,7 @@ export const FinanceOfficerView: React.FC<DetailNavProps> = ({ onOpenDetail }) =
         >
           {ACADEMIC_YEAR_OPTIONS.map((opt) => (
             <option key={opt.id} value={opt.id}>
-              AY {opt.label}
+              {opt.shortLabel}
             </option>
           ))}
         </select>
@@ -485,42 +495,66 @@ export const FinanceOfficerView: React.FC<DetailNavProps> = ({ onOpenDetail }) =
 };
 
 export const HelpdeskOperatorView: React.FC<DetailNavProps> = ({ onOpenDetail }) => {
-  const { state, currentUser, updateGrievanceTicket, bulkUpdateGrievances, saveGrievanceDecisionReport, notify } =
-    usePortal();
+  const {
+    state,
+    currentUser,
+    selectedSessionId,
+    setSelectedSessionId,
+    updateGrievanceTicket,
+    escalateGrievanceTicket,
+    autoEscalateOverdueGrievances,
+    updateGrievanceSlaPolicy,
+    bulkUpdateGrievances,
+    saveGrievanceDecisionReport,
+    notify,
+  } = usePortal();
+
+  const [activeTab, setActiveTab] = useState<'queue' | 'analytics' | 'sla_config'>('queue');
+  const [analyticsDim, setAnalyticsDim] = useState<'university' | 'college' | 'category'>('university');
   const [drawerTicketId, setDrawerTicketId] = useState<string | null>(null);
   const [selectedTicketIds, setSelectedTicketIds] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'All' | 'Open' | 'In Progress' | 'Escalated' | 'Resolved'>('All');
+  const [statusFilter, setStatusFilter] = useState<'All' | GrievanceTicket['status']>('All');
   const [urgentOnly, setUrgentOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+
+  // Drawer action state
   const [replyText, setReplyText] = useState('');
+  const [isInternalNote, setIsInternalNote] = useState(false);
+  const [assigneeName, setAssigneeName] = useState(NODAL_STAFF_OPTIONS[0]);
+  const [escalateReason, setEscalateReason] = useState('');
+  const [resolutionProofRef, setResolutionProofRef] = useState('');
+  const [resolutionSummary, setResolutionSummary] = useState('');
   const [evaluatingId, setEvaluatingId] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
 
-  // Strict Multi-Tenant Scope Enforcement (SRS TC-010)
+  const slaPolicies = state.grievanceSlaPolicies ?? DEFAULT_GRIEVANCE_SLA_POLICIES;
+
+  // Strict Multi-Tenant + Academic Year Scope Enforcement (SRS TC-010)
   const scopedGrievances = useMemo(() => {
     return state.grievances.filter((g) => {
+      if (selectedSessionId !== 'ALL' && (g.sessionId ?? 'SES-2026-27') !== selectedSessionId) return false;
       if (currentUser?.collegeId && g.collegeId !== currentUser.collegeId) return false;
       if (currentUser?.universityId && g.universityId !== currentUser.universityId) return false;
       return true;
     });
-  }, [state.grievances, currentUser]);
+  }, [state.grievances, currentUser, selectedSessionId]);
 
-  const kpis = useMemo(() => {
-    const openCount = scopedGrievances.filter((g) => g.status === 'Open' || g.status === 'In Progress').length;
-    const urgentCount = scopedGrievances.filter(
-      (g) => g.status === 'Escalated' || (g.status !== 'Resolved' && g.slaHoursRemaining <= 12)
-    ).length;
-    const resolvedCount = scopedGrievances.filter((g) => g.status === 'Resolved').length;
-    return { total: scopedGrievances.length, openCount, urgentCount, resolvedCount };
-  }, [scopedGrievances]);
+  const analytics = useMemo(
+    () => computeGrievanceSlaAnalytics(scopedGrievances, state.universities, state.colleges, slaPolicies),
+    [scopedGrievances, state.universities, state.colleges, slaPolicies]
+  );
 
   const filteredGrievances = useMemo(() => {
     const q = search.trim().toLowerCase();
     return scopedGrievances.filter((g) => {
       if (statusFilter !== 'All' && g.status !== statusFilter) return false;
-      if (urgentOnly && g.status !== 'Escalated' && !(g.status !== 'Resolved' && g.slaHoursRemaining <= 12)) {
+      if (
+        urgentOnly &&
+        g.status !== 'Escalated' &&
+        !(g.status !== 'Resolved' && g.status !== 'Closed' && g.slaHoursRemaining <= 12)
+      ) {
         return false;
       }
       if (!q) return true;
@@ -529,7 +563,8 @@ export const HelpdeskOperatorView: React.FC<DetailNavProps> = ({ onOpenDetail })
         g.studentName.toLowerCase().includes(q) ||
         g.subject.toLowerCase().includes(q) ||
         g.category.toLowerCase().includes(q) ||
-        g.assignedQueue.toLowerCase().includes(q)
+        g.assignedQueue.toLowerCase().includes(q) ||
+        (g.assignedToName?.toLowerCase().includes(q) ?? false)
       );
     });
   }, [scopedGrievances, search, statusFilter, urgentOnly]);
@@ -552,6 +587,11 @@ export const HelpdeskOperatorView: React.FC<DetailNavProps> = ({ onOpenDetail })
 
   useEffect(() => {
     setReplyText('');
+    setIsInternalNote(false);
+    setEscalateReason('');
+    setResolutionProofRef(activeTicket?.resolutionProofRef ?? '');
+    setResolutionSummary(activeTicket?.resolutionSummary ?? '');
+    setAssigneeName(activeTicket?.assignedToName ?? NODAL_STAFF_OPTIONS[0]);
     setApiError(null);
   }, [activeTicket?.id]);
 
@@ -601,410 +641,665 @@ export const HelpdeskOperatorView: React.FC<DetailNavProps> = ({ onOpenDetail })
         priority,
         status: escalate ? 'Escalated' : 'In Progress',
       },
-      `Applied calibrated triage routing to ${target_queue?.choice?.replace(/_/g, ' ') ?? activeTicket.assignedQueue} (Priority: ${priority}).`
+      `Applied calibrated triage routing to ${target_queue?.choice?.replace(/_/g, ' ') ?? activeTicket.assignedQueue} (Priority: ${priority}).`,
+      false
     );
   };
 
   const allOnPageSelected =
     pagedGrievances.length > 0 && pagedGrievances.every((t) => selectedTicketIds.has(t.id));
 
+  const breakdownRows =
+    analyticsDim === 'university'
+      ? analytics.byUniversity
+      : analyticsDim === 'college'
+        ? analytics.byCollege
+        : analytics.byCategory;
+
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-[#0F294A]">Helpdesk & Grievance SLA Operations Console</h2>
-        <p className="text-xs text-[#475569] mt-0.5">
-          Route student tickets across college, university, exam, and finance queues with calibrated SLA urgency scoring and quick side-drawer resolution.
-        </p>
+      {/* Header + Academic Year + Auto-Escalate Control */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-[#0F294A]">Helpdesk &amp; Multi-Tier Grievance SLA Engine</h2>
+          <p className="text-xs text-[#475569] mt-0.5">
+            College → University → State Chancellor escalation routing, internal vs. public officer replies, nodal staff assignment, and live SLA ageing analytics.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={selectedSessionId}
+            onChange={(e) => {
+              setSelectedSessionId(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter grievances by Academic Year"
+            className="min-h-[38px] rounded-md border border-[#CBD5E1] bg-[#EEF4FA] px-3 py-1.5 text-xs font-mono font-semibold text-[#0F294A]"
+          >
+            {ACADEMIC_YEAR_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.shortLabel}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => autoEscalateOverdueGrievances()}
+            className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#C2571A] hover:bg-[#9E4312] text-white text-xs font-semibold cursor-pointer"
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            <span>Auto-Escalate Overdue SLA</span>
+          </button>
+        </div>
       </div>
 
-      {/* Clickable KPI Filter Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <button
-          type="button"
-          onClick={() => {
-            setStatusFilter('All');
-            setUrgentOnly(false);
-            setPage(1);
-          }}
-          className={`text-left rounded-lg border p-4 transition-colors cursor-pointer ${
-            statusFilter === 'All' && !urgentOnly
-              ? 'border-[#0F294A] bg-[#EEF4FA]/60'
-              : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
-          }`}
-        >
-          <div className="text-xs text-[#475569]">Total Tickets</div>
-          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-[#0F294A]">{kpis.total}</div>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setStatusFilter('Open');
-            setUrgentOnly(false);
-            setPage(1);
-          }}
-          className={`text-left rounded-lg border p-4 transition-colors cursor-pointer ${
-            statusFilter === 'Open' && !urgentOnly
-              ? 'border-[#C2571A] bg-[#FFF7ED]'
-              : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
-          }`}
-        >
-          <div className="text-xs text-[#475569]">Open / Active Queue</div>
-          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-[#C2571A]">{kpis.openCount}</div>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setStatusFilter('All');
-            setUrgentOnly(true);
-            setPage(1);
-          }}
-          className={`text-left rounded-lg border p-4 transition-colors cursor-pointer ${
-            urgentOnly
-              ? 'border-[#B91C1C] bg-[#FEF2F2]'
-              : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
-          }`}
-        >
-          <div className="text-xs text-[#475569]">SLA Urgent / Escalated</div>
-          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-[#B91C1C]">{kpis.urgentCount}</div>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setStatusFilter('Resolved');
-            setUrgentOnly(false);
-            setPage(1);
-          }}
-          className={`text-left rounded-lg border p-4 transition-colors cursor-pointer ${
-            statusFilter === 'Resolved' && !urgentOnly
-              ? 'border-[#15803D] bg-[#F0FDF4]'
-              : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
-          }`}
-        >
-          <div className="text-xs text-[#475569]">Resolved Within SLA</div>
-          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-[#15803D]">{kpis.resolvedCount}</div>
-        </button>
+      {/* Workspace Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-[#E2E8F0] pb-2">
+        {(
+          [
+            { id: 'queue', label: `Ticket Queue (${scopedGrievances.length})` },
+            { id: 'analytics', label: 'SLA & Ageing Analytics' },
+            { id: 'sla_config', label: 'SLA Policy Config' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`min-h-[38px] px-4 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+              activeTab === tab.id
+                ? 'bg-[#0F294A] text-white'
+                : 'bg-white border border-[#E2E8F0] text-[#475569] hover:text-[#0F294A]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
-      {/* Full-Width Grievance Queue Table */}
-      <div className="rounded-lg border border-[#E2E8F0] bg-white overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <h3 className="text-sm font-bold text-[#0F294A]">
-              Student Grievance Queue ({filteredGrievances.length})
-            </h3>
-            {selectedTicketIds.size > 0 && (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    bulkUpdateGrievances(
-                      Array.from(selectedTicketIds),
-                      { status: 'Resolved' },
-                      'Batch resolved from Helpdesk SLA Console.'
-                    );
-                    setSelectedTicketIds(new Set());
-                  }}
-                  className="min-h-[34px] px-3 py-1 text-xs font-bold text-white bg-[#15803D] rounded hover:bg-[#166534] cursor-pointer"
-                >
-                  Resolve ({selectedTicketIds.size})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    bulkUpdateGrievances(
-                      Array.from(selectedTicketIds),
-                      { status: 'Escalated', priority: 'Critical' },
-                      'Batch escalated to Nodal Officer for SLA priority action.'
-                    );
-                    setSelectedTicketIds(new Set());
-                  }}
-                  className="min-h-[34px] px-3 py-1 text-xs font-semibold text-[#B91C1C] border border-[#FCA5A5] bg-[#FEF2F2] rounded hover:bg-[#FEE2E2] cursor-pointer"
-                >
-                  Escalate ({selectedTicketIds.size})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedTicketIds(new Set())}
-                  className="text-xs text-[#64748B] hover:text-[#0F172A] cursor-pointer"
-                >
-                  Clear
-                </button>
+      {/* TAB 1: TICKET QUEUE */}
+      {activeTab === 'queue' && (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('All');
+                setUrgentOnly(false);
+                setPage(1);
+              }}
+              className={`text-left rounded-lg border p-4 transition-colors cursor-pointer ${
+                statusFilter === 'All' && !urgentOnly
+                  ? 'border-[#0F294A] bg-[#EEF4FA]/60'
+                  : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
+              }`}
+            >
+              <div className="text-xs text-[#475569]">Total Tickets · SLA {analytics.slaCompliancePct}%</div>
+              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-[#0F294A]">{analytics.total}</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('In Progress');
+                setUrgentOnly(false);
+                setPage(1);
+              }}
+              className={`text-left rounded-lg border p-4 transition-colors cursor-pointer ${
+                statusFilter === 'In Progress' && !urgentOnly
+                  ? 'border-[#C2571A] bg-[#FFF7ED]'
+                  : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
+              }`}
+            >
+              <div className="text-xs text-[#475569]">Active / Open Queue</div>
+              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-[#C2571A]">{analytics.active}</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('All');
+                setUrgentOnly(true);
+                setPage(1);
+              }}
+              className={`text-left rounded-lg border p-4 transition-colors cursor-pointer ${
+                urgentOnly
+                  ? 'border-[#B91C1C] bg-[#FEF2F2]'
+                  : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
+              }`}
+            >
+              <div className="text-xs text-[#475569]">Escalated / Overdue</div>
+              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-[#B91C1C]">
+                {analytics.escalated}
               </div>
-            )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('Resolved');
+                setUrgentOnly(false);
+                setPage(1);
+              }}
+              className={`text-left rounded-lg border p-4 transition-colors cursor-pointer ${
+                statusFilter === 'Resolved' && !urgentOnly
+                  ? 'border-[#15803D] bg-[#F0FDF4]'
+                  : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
+              }`}
+            >
+              <div className="text-xs text-[#475569]">
+                Resolved / Closed · Avg {analytics.avgResolutionDays.toFixed(1)}d
+              </div>
+              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-[#15803D]">
+                {analytics.resolvedOrClosed}
+              </div>
+            </button>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative w-full sm:w-60">
-              <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setPage(1);
-                }}
-                placeholder="Search ticket, student, queue..."
-                className="w-full pl-8 pr-3 py-1.5 text-xs rounded border border-[#CBD5E1] bg-white"
-              />
-            </div>
-            <div className="flex items-center gap-1 p-1 rounded bg-[#EEF2F6] overflow-x-auto max-w-full">
-              {(['All', 'Open', 'In Progress', 'Escalated', 'Resolved'] as const).map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => {
-                    setStatusFilter(st);
+
+          <div className="rounded-lg border border-[#E2E8F0] bg-white overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <h3 className="text-sm font-bold text-[#0F294A]">
+                  Student Grievance Queue ({filteredGrievances.length})
+                </h3>
+                {selectedTicketIds.size > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        bulkUpdateGrievances(
+                          Array.from(selectedTicketIds),
+                          { status: 'Resolved' },
+                          'Batch resolved from Helpdesk SLA Console.'
+                        );
+                        setSelectedTicketIds(new Set());
+                      }}
+                      className="min-h-[34px] px-3 py-1 text-xs font-bold text-white bg-[#15803D] rounded hover:bg-[#166534] cursor-pointer"
+                    >
+                      Resolve ({selectedTicketIds.size})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        selectedTicketIds.forEach((id) =>
+                          escalateGrievanceTicket(id, 'Bulk escalated to next authority tier for SLA review.')
+                        );
+                        setSelectedTicketIds(new Set());
+                      }}
+                      className="min-h-[34px] px-3 py-1 text-xs font-semibold text-[#B91C1C] border border-[#FCA5A5] bg-[#FEF2F2] rounded hover:bg-[#FEE2E2] cursor-pointer"
+                    >
+                      Escalate Next Tier ({selectedTicketIds.size})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTicketIds(new Set())}
+                      className="text-xs text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="relative w-full sm:w-56">
+                  <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => {
+                      setSearch(e.target.value);
+                      setPage(1);
+                    }}
+                    placeholder="Search ticket, student, staff..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs rounded border border-[#CBD5E1] bg-white"
+                  />
+                </div>
+                <select
+                  value={statusFilter}
+                  onChange={(e) => {
+                    setStatusFilter(e.target.value as 'All' | GrievanceTicket['status']);
                     setUrgentOnly(false);
                     setPage(1);
                   }}
-                  className={`min-h-[32px] px-2.5 py-1 text-xs font-medium rounded cursor-pointer whitespace-nowrap shrink-0 ${
-                    statusFilter === st && !urgentOnly ? 'bg-white text-[#0F294A] shadow-xs' : 'text-[#475569]'
-                  }`}
+                  aria-label="Filter tickets by status"
+                  className="min-h-[34px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-medium text-[#0F294A]"
                 >
-                  {st}
-                </button>
-              ))}
+                  {(
+                    [
+                      'All',
+                      'Submitted',
+                      'Assigned',
+                      'Open',
+                      'In Progress',
+                      'Escalated',
+                      'Resolved',
+                      'Closed',
+                      'Reopened',
+                    ] as const
+                  ).map((st) => (
+                    <option key={st} value={st}>
+                      Status: {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
-          </div>
-        </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] font-semibold text-[#475569]">
-                <th className="py-3 px-4 w-10">
-                  <input
-                    type="checkbox"
-                    aria-label="Select all tickets on page"
-                    checked={allOnPageSelected}
-                    onChange={(e) => {
-                      setSelectedTicketIds((prev) => {
-                        const next = new Set(prev);
-                        pagedGrievances.forEach((t) => {
-                          if (e.target.checked) next.add(t.id);
-                          else next.delete(t.id);
-                        });
-                        return next;
-                      });
-                    }}
-                    className="h-4 w-4 rounded border-[#CBD5E1] accent-[#0F294A] cursor-pointer"
-                  />
-                </th>
-                <th className="py-3 px-4">Ticket & Logged On</th>
-                <th className="py-3 px-4">Subject & Category</th>
-                <th className="py-3 px-4">Student & Queue</th>
-                <th className="py-3 px-4">Priority & SLA Due</th>
-                <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E2E8F0]">
-              {pagedGrievances.map((tkt) => {
-                const isSelected = selectedTicketIds.has(tkt.id);
-                const isActive = drawerTicketId === tkt.id;
-                const slaCritical = tkt.status !== 'Resolved' && tkt.slaHoursRemaining <= 12;
-                return (
-                  <tr
-                    key={tkt.id}
-                    className={isActive ? 'bg-[#EEF4FA]' : isSelected ? 'bg-[#EEF4FA]/50' : 'hover:bg-[#F8FAFC]'}
-                  >
-                    <td className="py-3.5 px-4">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] font-semibold text-[#475569]">
+                    <th className="py-3 px-4 w-10">
                       <input
                         type="checkbox"
-                        checked={isSelected}
-                        onChange={() => {
+                        aria-label="Select all tickets on page"
+                        checked={allOnPageSelected}
+                        onChange={(e) => {
                           setSelectedTicketIds((prev) => {
                             const next = new Set(prev);
-                            if (next.has(tkt.id)) next.delete(tkt.id);
-                            else next.add(tkt.id);
+                            pagedGrievances.forEach((t) => {
+                              if (e.target.checked) next.add(t.id);
+                              else next.delete(t.id);
+                            });
                             return next;
                           });
                         }}
-                        aria-label={`Select ticket ${tkt.id}`}
                         className="h-4 w-4 rounded border-[#CBD5E1] accent-[#0F294A] cursor-pointer"
                       />
-                    </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => setDrawerTicketId(tkt.id)}
-                        className="font-mono font-bold text-[#0F294A] hover:underline cursor-pointer"
-                      >
-                        {tkt.id}
-                      </button>
-                      <div className="font-mono tabular-nums text-[11px] text-[#64748B] mt-0.5">
-                        {formatDateDDMMYYYY(tkt.createdAt)}
-                      </div>
-                    </td>
-                    <td className="py-3.5 px-4 max-w-xs">
-                      <button
-                        type="button"
-                        onClick={() => setDrawerTicketId(tkt.id)}
-                        className="font-semibold text-[13px] text-[#0F172A] hover:text-[#0F294A] hover:underline text-left line-clamp-1 cursor-pointer"
-                      >
-                        {tkt.subject}
-                      </button>
-                      <div className="text-[11px] text-[#64748B] mt-0.5">{tkt.category}</div>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <button
-                        type="button"
-                        onClick={() => onOpenDetail?.({ type: 'student', studentId: tkt.studentId })}
-                        className="font-semibold text-[#0F172A] hover:text-[#C2571A] hover:underline text-left cursor-pointer"
-                      >
-                        {tkt.studentName}
-                      </button>
-                      <div className="text-[11px] text-[#64748B] mt-0.5 capitalize">
-                        {tkt.assignedQueue.replace(/_/g, ' ')}
-                      </div>
-                    </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <div className="font-semibold text-[#0F172A]">{tkt.priority}</div>
-                      <div
-                        className={`font-mono tabular-nums text-[11px] mt-0.5 ${
-                          slaCritical ? 'text-[#B91C1C] font-bold' : 'text-[#64748B]'
-                        }`}
-                      >
-                        {formatDateDDMMYYYY(tkt.slaDeadline)} · {tkt.slaHoursRemaining}h left
-                      </div>
-                    </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <StatusText status={tkt.status} />
-                    </td>
-                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setDrawerTicketId(tkt.id)}
-                          title="Inspect & Take Action (Side Drawer)"
-                          aria-label="Inspect & Take Action"
-                          className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#0F294A]/20 bg-[#EEF4FA] text-[#0F294A] hover:bg-[#0F294A] hover:text-white transition-colors cursor-pointer"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                        </button>
-                        {onOpenDetail && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenDetail({ type: 'grievance', grievanceId: tkt.id })}
-                            title="Open Full Case Page"
-                            aria-label="Open Full Case Page"
-                            className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#CBD5E1] bg-white text-[#475569] hover:bg-[#EEF4FA] hover:text-[#0F294A] transition-colors cursor-pointer"
-                          >
-                            <FileText className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        {tkt.status !== 'Resolved' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateGrievanceTicket(
-                                tkt.id,
-                                { status: 'Resolved' },
-                                'Issue verified and resolved within SLA.'
-                              )
-                            }
-                            title="Mark Ticket Resolved"
-                            aria-label="Mark Ticket Resolved"
-                            className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D] hover:bg-[#15803D] hover:text-white transition-colors cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        {onOpenDetail && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenDetail({ type: 'student', studentId: tkt.studentId })}
-                            title="View Student Profile"
-                            aria-label="View Student Profile"
-                            className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#CBD5E1] bg-white text-[#475569] hover:bg-[#EEF4FA] hover:text-[#0F294A] transition-colors cursor-pointer"
-                          >
-                            <User className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
+                    </th>
+                    <th className="py-3 px-4">Ticket &amp; Logged On</th>
+                    <th className="py-3 px-4">Subject &amp; Category</th>
+                    <th className="py-3 px-4">Student &amp; Authority Tier</th>
+                    <th className="py-3 px-4">Ageing &amp; SLA Due</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
-                );
-              })}
-              {filteredGrievances.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="py-10 text-center text-xs text-[#64748B]">
-                    No grievance tickets match your current filter.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+                </thead>
+                <tbody className="divide-y divide-[#E2E8F0]">
+                  {pagedGrievances.map((tkt) => {
+                    const isSelected = selectedTicketIds.has(tkt.id);
+                    const isActive = drawerTicketId === tkt.id;
+                    const tier = getTierFromEscalationLevel(tkt.escalationLevel);
+                    const ageDays = getTicketAgeDays(tkt);
+                    const bucket = getAgeingBucket(ageDays);
+                    const slaCritical =
+                      tkt.status !== 'Resolved' &&
+                      tkt.status !== 'Closed' &&
+                      (tkt.slaHoursRemaining <= 12 || bucket === '15+ Days Overdue');
+                    return (
+                      <tr
+                        key={tkt.id}
+                        className={isActive ? 'bg-[#EEF4FA]' : isSelected ? 'bg-[#EEF4FA]/50' : 'hover:bg-[#F8FAFC]'}
+                      >
+                        <td className="py-3.5 px-4">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => {
+                              setSelectedTicketIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(tkt.id)) next.delete(tkt.id);
+                                else next.add(tkt.id);
+                                return next;
+                              });
+                            }}
+                            aria-label={`Select ticket ${tkt.id}`}
+                            className="h-4 w-4 rounded border-[#CBD5E1] accent-[#0F294A] cursor-pointer"
+                          />
+                        </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setDrawerTicketId(tkt.id)}
+                            className="font-mono font-bold text-[#0F294A] hover:underline cursor-pointer"
+                          >
+                            {tkt.id}
+                          </button>
+                          <div className="font-mono tabular-nums text-[11px] text-[#64748B] mt-0.5">
+                            {formatDateDDMMYYYY(tkt.createdAt)} · {formatSessionShort(tkt.sessionId ?? 'SES-2026-27')}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 max-w-xs">
+                          <button
+                            type="button"
+                            onClick={() => setDrawerTicketId(tkt.id)}
+                            className="font-semibold text-[13px] text-[#0F172A] hover:text-[#0F294A] hover:underline text-left line-clamp-1 cursor-pointer"
+                          >
+                            {tkt.subject}
+                          </button>
+                          <div className="text-[11px] text-[#64748B] mt-0.5">
+                            {tkt.category} · {tkt.priority}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <button
+                            type="button"
+                            onClick={() => onOpenDetail?.({ type: 'student', studentId: tkt.studentId })}
+                            className="font-semibold text-[#0F172A] hover:text-[#C2571A] hover:underline text-left cursor-pointer"
+                          >
+                            {tkt.studentName}
+                          </button>
+                          <div className="text-[11px] text-[#64748B] mt-0.5">
+                            <span className="font-semibold text-[#0F294A]">{tier}</span>
+                            {tkt.assignedToName ? ` · ${tkt.assignedToName.split('(')[0].trim()}` : ''}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <div className={`font-mono text-[11px] font-semibold ${slaCritical ? 'text-[#B91C1C]' : 'text-[#0F172A]'}`}>
+                            {ageDays.toFixed(1)}d · {bucket}
+                          </div>
+                          <div className="font-mono tabular-nums text-[11px] text-[#64748B] mt-0.5">
+                            Due {formatDateDDMMYYYY(tkt.slaDeadline)}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <StatusText status={tkt.status} />
+                          {tkt.studentFeedback && (
+                            <div className="font-mono text-[10px] text-[#15803D] font-semibold mt-0.5">
+                              Rated {tkt.studentFeedback.rating}/5 ★
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setDrawerTicketId(tkt.id)}
+                              title="Inspect & Take Action (Side Drawer)"
+                              aria-label="Inspect & Take Action"
+                              className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#0F294A]/20 bg-[#EEF4FA] text-[#0F294A] hover:bg-[#0F294A] hover:text-white transition-colors cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                            {onOpenDetail && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenDetail({ type: 'grievance', grievanceId: tkt.id })}
+                                title="Open Full Case Page"
+                                aria-label="Open Full Case Page"
+                                className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#CBD5E1] bg-white text-[#475569] hover:bg-[#EEF4FA] hover:text-[#0F294A] transition-colors cursor-pointer"
+                              >
+                                <FileText className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {tkt.status !== 'Resolved' && tkt.status !== 'Closed' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateGrievanceTicket(
+                                    tkt.id,
+                                    { status: 'Resolved', resolutionProofRef: `ORD-${tkt.id.slice(-4)}` },
+                                    'Issue verified and resolved within SLA.',
+                                    false
+                                  )
+                                }
+                                title="Mark Ticket Resolved"
+                                aria-label="Mark Ticket Resolved"
+                                className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D] hover:bg-[#15803D] hover:text-white transition-colors cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {filteredGrievances.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-xs text-[#64748B]">
+                        No grievance tickets match your current filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
 
-        <PaginationBar
-          currentPage={safePage}
-          totalItems={filteredGrievances.length}
-          pageSize={pageSize}
-          pageSizeOptions={[10, 20, 50]}
-          onPageSizeChange={setPageSize}
-          onPageChange={setPage}
-          itemLabel="tickets"
-        />
-      </div>
+            <PaginationBar
+              currentPage={safePage}
+              totalItems={filteredGrievances.length}
+              pageSize={pageSize}
+              pageSizeOptions={[10, 20, 50]}
+              onPageSizeChange={setPageSize}
+              onPageChange={setPage}
+              itemLabel="tickets"
+            />
+          </div>
+        </>
+      )}
 
-      {/* Spacious Slide-Over Grievance Action Drawer */}
-      {activeTicket && (
-        <div className="fixed inset-0 z-50 flex justify-end">
-          <div
-            className="fixed inset-0 bg-[#0F172A]/40 backdrop-blur-[1px]"
-            onClick={() => setDrawerTicketId(null)}
-            aria-hidden="true"
-          />
-          <aside
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Grievance Ticket ${activeTicket.id}`}
-            className="relative z-10 w-full max-w-2xl bg-white h-full flex flex-col border-l border-[#CBD5E1] shadow-2xl"
-          >
-            {/* Sticky Drawer Header */}
-            <div className="px-6 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-start justify-between gap-3 shrink-0">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-[#64748B]">
-                  <span className="font-bold text-[#0F294A]">{activeTicket.id}</span>
-                  <span>·</span>
-                  <span>{activeTicket.category}</span>
-                  <StatusText status={activeTicket.status} />
-                </div>
-                <h3 className="text-base font-bold text-[#0F294A] mt-1 line-clamp-2">{activeTicket.subject}</h3>
-                <div className="text-xs text-[#475569] mt-0.5">
-                  Student: <strong>{activeTicket.studentName}</strong> · Queue:{' '}
-                  <span className="capitalize font-medium">{activeTicket.assignedQueue.replace(/_/g, ' ')}</span>
+      {/* TAB 2: SLA & AGEING ANALYTICS */}
+      {activeTab === 'analytics' && (
+        <div className="space-y-5">
+          {/* 4 Ageing Buckets */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {(
+              [
+                { label: '0–3 Days (Within College SLA)', key: '0–3 Days' as const, tone: 'text-[#15803D]' },
+                { label: '4–7 Days (University Window)', key: '4–7 Days' as const, tone: 'text-[#0F294A]' },
+                { label: '8–15 Days (State Review)', key: '8–15 Days' as const, tone: 'text-[#B45309]' },
+                { label: '15+ Days Overdue', key: '15+ Days Overdue' as const, tone: 'text-[#B91C1C]' },
+              ] as const
+            ).map((b) => (
+              <div key={b.key} className="rounded-lg border border-[#E2E8F0] bg-white p-4">
+                <div className="text-xs text-[#475569]">{b.label}</div>
+                <div className={`mt-1 text-2xl font-bold font-mono tabular-nums ${b.tone}`}>
+                  {analytics.ageingBuckets[b.key]}
                 </div>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  disabled={activeIndex <= 0}
-                  onClick={() => {
-                    if (activeIndex > 0) setDrawerTicketId(filteredGrievances[activeIndex - 1].id);
-                  }}
-                  title="Previous Ticket"
-                  aria-label="Previous Ticket"
-                  className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#CBD5E1] bg-white text-[#475569] hover:bg-[#EEF4FA] disabled:opacity-40 cursor-pointer"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  disabled={activeIndex < 0 || activeIndex >= filteredGrievances.length - 1}
-                  onClick={() => {
-                    if (activeIndex >= 0 && activeIndex < filteredGrievances.length - 1) {
-                      setDrawerTicketId(filteredGrievances[activeIndex + 1].id);
-                    }
-                  }}
-                  title="Next Ticket"
-                  aria-label="Next Ticket"
-                  className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#CBD5E1] bg-white text-[#475569] hover:bg-[#EEF4FA] disabled:opacity-40 cursor-pointer"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-                {onOpenDetail && (
-                  <>
+            ))}
+          </div>
+
+          <div className="rounded-lg border border-[#E2E8F0] bg-white overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#0F294A]">
+                  SLA Compliance &amp; Ageing Breakdown ({formatSessionShort(selectedSessionId)})
+                </h3>
+                <p className="text-[11px] text-[#64748B]">
+                  Overall SLA Compliance: <strong className="font-mono text-[#15803D]">{analytics.slaCompliancePct}%</strong> · Avg Resolution: <strong className="font-mono">{analytics.avgResolutionDays.toFixed(1)} days</strong> · Satisfaction: <strong className="font-mono">{analytics.avgSatisfactionRating ? `${analytics.avgSatisfactionRating}/5 ★` : 'N/A'}</strong>
+                </p>
+              </div>
+              <div className="inline-flex items-center gap-1 p-1 rounded bg-[#EEF2F6]">
+                {(
+                  [
+                    { id: 'university', label: 'By University' },
+                    { id: 'college', label: 'By College' },
+                    { id: 'category', label: 'By Category' },
+                  ] as const
+                ).map((d) => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => setAnalyticsDim(d.id)}
+                    className={`min-h-[30px] px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+                      analyticsDim === d.id ? 'bg-white text-[#0F294A] shadow-xs' : 'text-[#475569]'
+                    }`}
+                  >
+                    {d.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[#475569] font-semibold">
+                    <th className="py-3 px-4">Entity / Category</th>
+                    <th className="py-3 px-4 text-right">Total</th>
+                    <th className="py-3 px-4 text-right">0–3d</th>
+                    <th className="py-3 px-4 text-right">4–7d</th>
+                    <th className="py-3 px-4 text-right">8–15d</th>
+                    <th className="py-3 px-4 text-right">15+ Overdue</th>
+                    <th className="py-3 px-4 text-right">Escalated</th>
+                    <th className="py-3 px-4 text-right">SLA %</th>
+                    <th className="py-3 px-4 text-right">Avg Days</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2E8F0]">
+                  {breakdownRows.map((row) => (
+                    <tr key={row.key} className="hover:bg-[#F8FAFC]">
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-[#0F294A]">{row.label}</div>
+                        <div className="text-[11px] text-[#64748B]">{row.subtitle}</div>
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">{row.total}</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-[#15803D]">{row.bucket0to3}</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums">{row.bucket4to7}</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-[#B45309]">{row.bucket8to15}</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-[#B91C1C]">{row.bucket15Plus}</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-[#C2571A]">{row.escalated}</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-[#15803D]">
+                        {row.slaCompliancePct}%
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums">{row.avgResolutionDays.toFixed(1)}d</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: CONFIGURABLE CATEGORY-WISE SLA POLICIES */}
+      {activeTab === 'sla_config' && (
+        <div className="rounded-lg border border-[#E2E8F0] bg-white overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC]">
+            <h3 className="text-sm font-bold text-[#0F294A]">Configurable Category-Wise SLA Timelines</h3>
+            <p className="text-xs text-[#64748B] mt-0.5">
+              Define resolution days per tier before automatic escalation triggers (Default: 3 days College → 7 days University → 15 days State Chancellor).
+            </p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="bg-white border-b border-[#E2E8F0] text-[#475569] font-semibold">
+                  <th className="py-3 px-4">Grievance Category</th>
+                  <th className="py-3 px-4">Default Routing Queue</th>
+                  <th className="py-3 px-4 text-right">Tier 0 · College (Days)</th>
+                  <th className="py-3 px-4 text-right">Tier 1 · University (Days)</th>
+                  <th className="py-3 px-4 text-right">Tier 2 · State Chancellor (Days)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0]">
+                {slaPolicies.map((pol) => (
+                  <tr key={pol.category} className="hover:bg-[#F8FAFC]">
+                    <td className="py-3 px-4 font-semibold text-[#0F294A]">{pol.category}</td>
+                    <td className="py-3 px-4 font-mono text-[#64748B]">{pol.defaultQueue}</td>
+                    <td className="py-3 px-4 text-right">
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={pol.collegeDays}
+                        onChange={(e) =>
+                          updateGrievanceSlaPolicy(pol.category, {
+                            collegeDays: Math.max(1, Number(e.target.value) || 3),
+                          })
+                        }
+                        aria-label={`${pol.category} College SLA days`}
+                        className="w-20 text-right font-mono rounded border border-[#CBD5E1] px-2 py-1"
+                      />
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <input
+                        type="number"
+                        min={1}
+                        max={45}
+                        value={pol.universityDays}
+                        onChange={(e) =>
+                          updateGrievanceSlaPolicy(pol.category, {
+                            universityDays: Math.max(1, Number(e.target.value) || 7),
+                          })
+                        }
+                        aria-label={`${pol.category} University SLA days`}
+                        className="w-20 text-right font-mono rounded border border-[#CBD5E1] px-2 py-1"
+                      />
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <input
+                        type="number"
+                        min={1}
+                        max={90}
+                        value={pol.stateDays}
+                        onChange={(e) =>
+                          updateGrievanceSlaPolicy(pol.category, {
+                            stateDays: Math.max(1, Number(e.target.value) || 15),
+                          })
+                        }
+                        aria-label={`${pol.category} State SLA days`}
+                        className="w-20 text-right font-mono rounded border border-[#CBD5E1] px-2 py-1"
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Spacious Slide-Over Grievance Action Drawer */}
+      {activeTicket && (() => {
+        const currentTier = getTierFromEscalationLevel(activeTicket.escalationLevel);
+        const nextTier = getNextEscalationTier(activeTicket.escalationLevel);
+        return (
+          <div className="fixed inset-0 z-50 flex justify-end">
+            <div
+              className="fixed inset-0 bg-[#0F172A]/40 backdrop-blur-[1px]"
+              onClick={() => setDrawerTicketId(null)}
+              aria-hidden="true"
+            />
+            <aside
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Grievance Ticket ${activeTicket.id}`}
+              className="relative z-10 w-full max-w-2xl bg-white h-full flex flex-col border-l border-[#CBD5E1] shadow-2xl"
+            >
+              {/* Sticky Drawer Header */}
+              <div className="px-6 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-start justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-[#64748B]">
+                    <span className="font-bold text-[#0F294A]">{activeTicket.id}</span>
+                    <span>·</span>
+                    <span>{activeTicket.category}</span>
+                    <span>·</span>
+                    <span className="font-sans font-semibold text-[#0F294A]">{currentTier} Tier</span>
+                    <StatusText status={activeTicket.status} />
+                  </div>
+                  <h3 className="text-base font-bold text-[#0F294A] mt-1 line-clamp-2">{activeTicket.subject}</h3>
+                  <div className="text-xs text-[#475569] mt-0.5">
+                    Student: <strong>{activeTicket.studentName}</strong> · Assigned:{' '}
+                    <span className="font-medium">{activeTicket.assignedToName ?? activeTicket.assignedQueue}</span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={activeIndex <= 0}
+                    onClick={() => {
+                      if (activeIndex > 0) setDrawerTicketId(filteredGrievances[activeIndex - 1].id);
+                    }}
+                    title="Previous Ticket"
+                    aria-label="Previous Ticket"
+                    className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#CBD5E1] bg-white text-[#475569] hover:bg-[#EEF4FA] disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={activeIndex < 0 || activeIndex >= filteredGrievances.length - 1}
+                    onClick={() => {
+                      if (activeIndex >= 0 && activeIndex < filteredGrievances.length - 1) {
+                        setDrawerTicketId(filteredGrievances[activeIndex + 1].id);
+                      }
+                    }}
+                    title="Next Ticket"
+                    aria-label="Next Ticket"
+                    className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#CBD5E1] bg-white text-[#475569] hover:bg-[#EEF4FA] disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                  {onOpenDetail && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1017,176 +1312,324 @@ export const HelpdeskOperatorView: React.FC<DetailNavProps> = ({ onOpenDetail })
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span className="hidden sm:inline">Full Page</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDrawerTicketId(null);
-                        onOpenDetail({ type: 'student', studentId: activeTicket.studentId });
-                      }}
-                      title="View Student Profile"
-                      className="h-8 inline-flex items-center gap-1 px-2.5 text-xs font-semibold text-white bg-[#0F294A] rounded-md hover:bg-[#163A66] cursor-pointer"
-                    >
-                      <User className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Student</span>
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setDrawerTicketId(null)}
-                  title="Close Drawer"
-                  aria-label="Close Drawer"
-                  className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#CBD5E1] bg-white text-[#475569] hover:bg-[#FEF2F2] hover:text-[#B91C1C] cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            {/* Scrollable Drawer Body */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-5">
-              {/* Highlighted SLA & Metadata Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                <div className="p-3 rounded-md border border-[#F59E0B]/40 bg-[#FFFBEB]">
-                  <div className="text-[11px] font-bold uppercase tracking-wide text-[#92400E]">SLA Deadline</div>
-                  <div className="font-mono tabular-nums font-bold text-[#0F172A] mt-0.5">
-                    {formatDateDDMMYYYY(activeTicket.slaDeadline)} ({activeTicket.slaHoursRemaining}h left)
-                  </div>
-                </div>
-                <div className="p-3 rounded-md border border-[#0F294A]/20 bg-[#EEF4FA]">
-                  <div className="text-[11px] font-bold uppercase tracking-wide text-[#0F294A]">Priority & Queue</div>
-                  <div className="font-semibold text-[#0F172A] mt-0.5 truncate capitalize">
-                    {activeTicket.priority} · {activeTicket.assignedQueue.replace(/_/g, ' ')}
-                  </div>
-                </div>
-                <div className="p-3 rounded-md border border-[#CBD5E1] bg-[#F8FAFC]">
-                  <div className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">Logged On</div>
-                  <div className="font-mono tabular-nums font-semibold text-[#0F172A] mt-0.5">
-                    {formatDateDDMMYYYY(activeTicket.createdAt)}
-                  </div>
-                </div>
-              </div>
-
-              <div className="text-sm text-[#334155] leading-relaxed bg-[#F8FAFC] p-4 rounded-md border border-[#E2E8F0]">
-                {activeTicket.description}
-              </div>
-
-              {/* Calibrated Grievance Auto-Routing & SLA Triage */}
-              <div className="rounded-md border border-[#CBD5E1] bg-[#F8FAFC] p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="text-xs font-bold text-[#0F294A] flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-[#C2571A]" />
-                      <span>Calibrated Grievance Auto-Routing & SLA Priority Check</span>
-                    </div>
-                    <p className="text-[11px] text-[#475569] mt-0.5">
-                      Classifies optimal institutional queue, scores SLA impact rubric, and flags escalation risk.
-                    </p>
-                  </div>
+                  )}
                   <button
                     type="button"
-                    disabled={evaluatingId === activeTicket.id}
-                    onClick={handleRunGrievanceTriage}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0F294A] rounded-md hover:bg-[#163A66] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    onClick={() => setDrawerTicketId(null)}
+                    title="Close Drawer"
+                    aria-label="Close Drawer"
+                    className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#CBD5E1] bg-white text-[#475569] hover:bg-[#FEF2F2] hover:text-[#B91C1C] cursor-pointer"
                   >
-                    {evaluatingId === activeTicket.id ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Scoring...</span>
-                      </>
-                    ) : (
-                      <span>Run Auto-Route & SLA Check</span>
-                    )}
+                    <X className="w-4 h-4" />
                   </button>
                 </div>
-
-                {apiError && <ApiErrorAlert error={apiError} onDismiss={() => setApiError(null)} />}
-
-                {activeTicket.decisionReport && (
-                  <div className="pt-2 border-t border-[#CBD5E1] bg-white rounded p-3.5 space-y-2">
-                    <DecisionChoiceBlock
-                      label="Recommended Target Queue"
-                      answer={activeTicket.decisionReport.answers.target_queue}
-                    />
-                    <DecisionRubricBlock
-                      label="SLA Urgency & Impact Rubric"
-                      answer={activeTicket.decisionReport.answers.sla_urgency_rubric}
-                      scaleMax={activeTicket.decisionReport.rubricScaleMax}
-                      invertTone
-                    />
-                    <DecisionNoulRow
-                      label="Immediate Supervisor Escalation Required"
-                      answer={activeTicket.decisionReport.answers.requires_immediate_escalation}
-                    />
-                    <div className="pt-2 flex justify-end">
-                      <button
-                        type="button"
-                        onClick={handleApplyTriageRecommendation}
-                        className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#C2571A] rounded hover:bg-[#9E4312] cursor-pointer"
-                      >
-                        Apply Recommended Routing & Priority
-                      </button>
-                    </div>
-                  </div>
-                )}
               </div>
 
-              {/* Resolution Log & Quick Reply */}
-              <div className="space-y-3">
-                <div className="text-xs font-bold text-[#0F294A]">
-                  Resolution Log & Remarks ({activeTicket.comments.length})
-                </div>
-                <div className="space-y-2 max-h-52 overflow-y-auto">
-                  {activeTicket.comments.map((c) => (
-                    <div key={c.id} className="text-xs p-3 rounded bg-[#F8FAFC] border border-[#E2E8F0]">
-                      <div className="flex justify-between text-[11px] text-[#64748B]">
-                        <strong className="text-[#0F172A]">{c.authorName}</strong>
-                        <span className="font-mono tabular-nums">{formatDateTimeDDMMYYYY(c.createdAt)}</span>
-                      </div>
-                      <p className="mt-1 text-[#334155]">{c.message}</p>
+              {/* Scrollable Drawer Body */}
+              <div className="flex-1 overflow-y-auto p-6 space-y-5">
+                {/* Metadata Strip */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div className="p-3 rounded-md border border-[#F59E0B]/40 bg-[#FFFBEB]">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-[#92400E]">SLA Due &amp; Age</div>
+                    <div className="font-mono tabular-nums font-bold text-[#0F172A] mt-0.5">
+                      {formatDateDDMMYYYY(activeTicket.slaDeadline)} · {getTicketAgeDays(activeTicket).toFixed(1)}d
                     </div>
-                  ))}
-                  {activeTicket.comments.length === 0 && (
-                    <p className="text-xs text-[#64748B]">No operator remarks recorded yet.</p>
+                  </div>
+                  <div className="p-3 rounded-md border border-[#0F294A]/20 bg-[#EEF4FA]">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-[#0F294A]">Authority Tier</div>
+                    <div className="font-semibold text-[#0F172A] mt-0.5">
+                      {currentTier} (Level {activeTicket.escalationLevel ?? 0})
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-md border border-[#CBD5E1] bg-[#F8FAFC]">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">Logged On</div>
+                    <div className="font-mono tabular-nums font-semibold text-[#0F172A] mt-0.5">
+                      {formatDateDDMMYYYY(activeTicket.createdAt)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="text-sm text-[#334155] leading-relaxed bg-[#F8FAFC] p-4 rounded-md border border-[#E2E8F0]">
+                  {activeTicket.description}
+                  {activeTicket.attachmentName && (
+                    <div className="mt-2 pt-2 border-t border-[#E2E8F0] text-xs font-mono text-[#0F294A]">
+                      Attachment: {activeTicket.attachmentName}
+                    </div>
                   )}
                 </div>
 
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    placeholder="Add resolution update or routing remark..."
-                    className="flex-1 rounded border border-[#CBD5E1] px-3 py-2 text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!replyText.trim()) return;
-                      updateGrievanceTicket(activeTicket.id, { status: 'In Progress' }, replyText.trim());
-                      setReplyText('');
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0F294A] rounded hover:bg-[#163A66] cursor-pointer"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>Post</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Sticky Drawer Footer with Dual Close + Primary Actions */}
-            <div className="px-6 py-3.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2 shrink-0">
-              <div className="flex flex-wrap items-center gap-2">
-                {activeTicket.status !== 'Resolved' ? (
-                  <>
+                {/* Nodal Staff / Committee Assignment */}
+                <div className="rounded-md border border-[#E2E8F0] bg-white p-4 space-y-2.5">
+                  <div className="text-xs font-bold text-[#0F294A]">Assign Nodal Officer / Grievance Committee</div>
+                  <div className="flex flex-wrap gap-2">
+                    <select
+                      value={assigneeName}
+                      onChange={(e) => setAssigneeName(e.target.value)}
+                      className="flex-1 min-w-[200px] rounded border border-[#CBD5E1] px-2.5 py-2 text-xs bg-white"
+                    >
+                      {NODAL_STAFF_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
                     <button
                       type="button"
                       onClick={() =>
                         updateGrievanceTicket(
                           activeTicket.id,
-                          { status: 'Resolved' },
-                          'Issue verified and resolved within SLA.'
+                          {
+                            assignedToName: assigneeName,
+                            status: activeTicket.status === 'Submitted' || activeTicket.status === 'Open' ? 'Assigned' : activeTicket.status,
+                          },
+                          `Assigned to ${assigneeName} for verification and redressal.`,
+                          false
+                        )
+                      }
+                      className="px-3.5 py-2 rounded bg-[#0F294A] text-white text-xs font-semibold hover:bg-[#163A66] cursor-pointer"
+                    >
+                      Assign Staff
+                    </button>
+                  </div>
+                </div>
+
+                {/* Multi-Tier Escalation Controls & Trail */}
+                <div className="rounded-md border border-[#FECACA] bg-[#FEF2F2]/60 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-[#991B1B]">
+                      Escalation Ladder: College → University → State Chancellor
+                    </div>
+                    <span className="font-mono text-[11px] font-semibold text-[#991B1B]">Current: {currentTier}</span>
+                  </div>
+                  {(activeTicket.escalationHistory?.length ?? 0) > 0 && (
+                    <div className="space-y-1.5 text-[11px]">
+                      {activeTicket.escalationHistory?.map((h, i) => (
+                        <div key={i} className="bg-white border border-[#FECACA] rounded px-3 py-1.5 text-[#334155]">
+                          <strong className="text-[#991B1B]">
+                            {h.fromTier} → {h.toTier}
+                          </strong>{' '}
+                          ({formatDateDDMMYYYY(h.escalatedAt)} · {h.auto ? 'Auto SLA' : h.escalatedBy}): {h.reason}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {nextTier ? (
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="text"
+                        value={escalateReason}
+                        onChange={(e) => setEscalateReason(e.target.value)}
+                        placeholder={`Reason to escalate to ${nextTier.tier}...`}
+                        className="flex-1 min-w-[200px] rounded border border-[#FCA5A5] bg-white px-3 py-1.5 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          escalateGrievanceTicket(
+                            activeTicket.id,
+                            escalateReason.trim() || `Manual escalation to ${nextTier.tier} Authority for SLA action.`
+                          );
+                          setEscalateReason('');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[#B91C1C] text-white text-xs font-semibold hover:bg-[#991B1B] cursor-pointer"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        <span>Escalate to {nextTier.tier}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] font-semibold text-[#991B1B]">
+                      Ticket is at apex State Chancellor escalation tier.
+                    </div>
+                  )}
+                </div>
+
+                {/* Calibrated Triage */}
+                <div className="rounded-md border border-[#CBD5E1] bg-[#F8FAFC] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-bold text-[#0F294A] flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-[#C2571A]" />
+                        <span>Calibrated Grievance Auto-Routing &amp; SLA Priority Check</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={evaluatingId === activeTicket.id}
+                      onClick={handleRunGrievanceTriage}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0F294A] rounded-md hover:bg-[#163A66] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    >
+                      {evaluatingId === activeTicket.id ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Scoring...</span>
+                        </>
+                      ) : (
+                        <span>Run Auto-Route Check</span>
+                      )}
+                    </button>
+                  </div>
+                  {apiError && <ApiErrorAlert error={apiError} onDismiss={() => setApiError(null)} />}
+                  {activeTicket.decisionReport && (
+                    <div className="pt-2 border-t border-[#CBD5E1] bg-white rounded p-3.5 space-y-2">
+                      <DecisionChoiceBlock
+                        label="Recommended Target Queue"
+                        answer={activeTicket.decisionReport.answers.target_queue}
+                      />
+                      <DecisionRubricBlock
+                        label="SLA Urgency & Impact Rubric"
+                        answer={activeTicket.decisionReport.answers.sla_urgency_rubric}
+                        scaleMax={activeTicket.decisionReport.rubricScaleMax}
+                        invertTone
+                      />
+                      <DecisionNoulRow
+                        label="Immediate Supervisor Escalation Required"
+                        answer={activeTicket.decisionReport.answers.requires_immediate_escalation}
+                      />
+                      <div className="pt-2 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={handleApplyTriageRecommendation}
+                          className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#C2571A] rounded hover:bg-[#9E4312] cursor-pointer"
+                        >
+                          Apply Recommended Routing &amp; Priority
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Student Satisfaction Feedback Display */}
+                {activeTicket.studentFeedback && (
+                  <div className="rounded-md border border-[#86EFAC] bg-[#F0FDF4] p-3.5 text-xs text-[#14532D]">
+                    <div className="font-bold">
+                      Student Satisfaction Rating: {activeTicket.studentFeedback.rating}/5 ★
+                    </div>
+                    {activeTicket.studentFeedback.comment && (
+                      <p className="mt-1">{activeTicket.studentFeedback.comment}</p>
+                    )}
+                  </div>
+                )}
+
+                {/* Threaded Comments (Public vs Internal Officer Notes) */}
+                <div className="space-y-3">
+                  <div className="text-xs font-bold text-[#0F294A]">
+                    Threaded Remarks &amp; Internal Notes ({activeTicket.comments.length})
+                  </div>
+                  <div className="space-y-2 max-h-56 overflow-y-auto">
+                    {activeTicket.comments.map((c) => (
+                      <div
+                        key={c.id}
+                        className={`text-xs p-3 rounded border ${
+                          c.isInternal
+                            ? 'bg-[#FFFBEB] border-[#FCD34D]'
+                            : 'bg-[#F8FAFC] border-[#E2E8F0]'
+                        }`}
+                      >
+                        <div className="flex justify-between items-center gap-2 text-[11px] text-[#64748B]">
+                          <div>
+                            <strong className="text-[#0F172A]">{c.authorName}</strong>
+                            {c.isInternal && (
+                              <span className="ml-2 font-mono text-[10px] font-bold text-[#92400E]">
+                                · INTERNAL NOTE (HIDDEN FROM STUDENT)
+                              </span>
+                            )}
+                          </div>
+                          <span className="font-mono tabular-nums">{formatDateTimeDDMMYYYY(c.createdAt)}</span>
+                        </div>
+                        <p className="mt-1 text-[#334155]">{c.message}</p>
+                      </div>
+                    ))}
+                    {activeTicket.comments.length === 0 && (
+                      <p className="text-xs text-[#64748B]">No remarks recorded yet.</p>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-[#475569] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={isInternalNote}
+                        onChange={(e) => setIsInternalNote(e.target.checked)}
+                        className="accent-[#B45309]"
+                      />
+                      <span>Post as Internal Officer Note (hidden from student portal)</span>
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={replyText}
+                        onChange={(e) => setReplyText(e.target.value)}
+                        placeholder={
+                          isInternalNote
+                            ? 'Add private internal officer deliberation...'
+                            : 'Add public reply visible to student...'
+                        }
+                        className="flex-1 rounded border border-[#CBD5E1] px-3 py-2 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!replyText.trim()) return;
+                          updateGrievanceTicket(
+                            activeTicket.id,
+                            { status: activeTicket.status === 'Submitted' || activeTicket.status === 'Open' ? 'In Progress' : activeTicket.status },
+                            replyText.trim(),
+                            isInternalNote
+                          );
+                          setReplyText('');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0F294A] rounded hover:bg-[#163A66] cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{isInternalNote ? 'Save Note' : 'Send Reply'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Resolution Proof Input */}
+                {activeTicket.status !== 'Closed' && (
+                  <div className="rounded-md border border-[#BBF7D0] bg-[#F0FDF4]/60 p-4 space-y-2.5">
+                    <div className="text-xs font-bold text-[#14532D]">Resolution Proof / Official Order Reference</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={resolutionProofRef}
+                        onChange={(e) => setResolutionProofRef(e.target.value)}
+                        placeholder="e.g. ORD-UNI-2026-884"
+                        className="rounded border border-[#86EFAC] bg-white px-3 py-1.5 text-xs font-mono"
+                      />
+                      <input
+                        type="text"
+                        value={resolutionSummary}
+                        onChange={(e) => setResolutionSummary(e.target.value)}
+                        placeholder="Summary of resolution action taken..."
+                        className="rounded border border-[#86EFAC] bg-white px-3 py-1.5 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Sticky Drawer Footer */}
+              <div className="px-6 py-3.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeTicket.status !== 'Resolved' && activeTicket.status !== 'Closed' ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateGrievanceTicket(
+                          activeTicket.id,
+                          {
+                            status: 'Resolved',
+                            resolutionProofRef: resolutionProofRef.trim() || `ORD-${activeTicket.id.slice(-4)}`,
+                            resolutionSummary: resolutionSummary.trim() || 'Issue verified and resolved within SLA.',
+                          },
+                          `Resolved (${resolutionProofRef.trim() || `ORD-${activeTicket.id.slice(-4)}`}): ${
+                            resolutionSummary.trim() || 'Issue verified and resolved within SLA.'
+                          }`,
+                          false
                         )
                       }
                       className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#15803D] rounded-md hover:bg-[#166534] cursor-pointer"
@@ -1194,49 +1637,36 @@ export const HelpdeskOperatorView: React.FC<DetailNavProps> = ({ onOpenDetail })
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>Mark Resolved</span>
                     </button>
+                  ) : (
                     <button
                       type="button"
                       onClick={() =>
                         updateGrievanceTicket(
                           activeTicket.id,
-                          { status: 'Escalated', priority: 'Critical' },
-                          'Escalated to Nodal Officer for immediate SLA intervention.'
+                          { status: 'Reopened' },
+                          'Ticket reopened by Officer for follow-up review.',
+                          false
                         )
                       }
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#B91C1C] border border-[#FCA5A5] bg-[#FEF2F2] rounded-md hover:bg-[#FEE2E2] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0F294A] border border-[#CBD5E1] bg-white rounded-md hover:bg-[#EEF4FA] cursor-pointer"
                     >
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>Escalate Ticket</span>
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reopen Ticket</span>
                     </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateGrievanceTicket(
-                        activeTicket.id,
-                        { status: 'In Progress' },
-                        'Ticket reopened by Helpdesk Operator for follow-up review.'
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0F294A] border border-[#CBD5E1] bg-white rounded-md hover:bg-[#EEF4FA] cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Reopen Ticket</span>
-                  </button>
-                )}
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDrawerTicketId(null)}
+                  className="px-4 py-2 text-xs font-semibold text-[#334155] border border-[#CBD5E1] bg-white rounded-md hover:bg-[#F1F5F9] cursor-pointer"
+                >
+                  Close
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setDrawerTicketId(null)}
-                className="px-4 py-2 text-xs font-semibold text-[#334155] border border-[#CBD5E1] bg-white rounded-md hover:bg-[#F1F5F9] cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </aside>
-        </div>
-      )}
+            </aside>
+          </div>
+        );
+      })()}
     </div>
   );
 };

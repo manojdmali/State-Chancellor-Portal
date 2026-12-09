@@ -8,8 +8,10 @@ import {
   CheckCircle2,
   Fingerprint,
   Lock,
+  Calendar,
 } from 'lucide-react';
 import {
+  AdmissionApplication,
   College,
   Course,
   DigiLockerRecord,
@@ -24,6 +26,7 @@ import { InstitutionLogo } from '../InstitutionCrestAndApaar';
 import { StudentAvatar } from '../StudentAvatar';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY, formatDatesInText } from '../../utils/dateFormat';
 import { formatSessionShort } from '../../data/annualLifecycleSeed';
+import { resolveAdmitCardPapers } from '../../data/semesterSubjects';
 
 type ZoomLevel = 80 | 100 | 120 | 140;
 
@@ -273,6 +276,10 @@ export const AdmitCardModal: React.FC<AdmitCardModalProps> = ({
 }) => {
   const [zoom, setZoom] = useState<ZoomLevel>(100);
   const sheetWidth = zoom === 80 ? '560px' : zoom === 100 ? '680px' : zoom === 120 ? '780px' : '100%';
+  const scheduledPapers = useMemo(
+    () => resolveAdmitCardPapers(examApp, course),
+    [examApp, course]
+  );
 
   return (
     <ModalDialog
@@ -391,26 +398,45 @@ export const AdmitCardModal: React.FC<AdmitCardModalProps> = ({
           {/* Approved Papers Table */}
           <div className="overflow-x-auto">
             <h3 className="text-xs font-bold text-[#0F294A] uppercase tracking-wide mb-2">
-              Approved Examination Papers ({examApp.subjects.length})
+              Approved Examination Papers &amp; Schedule ({scheduledPapers.length})
             </h3>
             <table className="w-full text-left border-collapse border border-[#CBD5E1] text-xs bg-white">
               <thead>
                 <tr className="bg-[#EEF4FA] text-[#0F294A] border-b border-[#CBD5E1]">
                   <th className="py-2 px-3">Paper Code</th>
                   <th className="py-2 px-3">Subject Title</th>
+                  <th className="py-2 px-3">Exam Date &amp; Time</th>
                   <th className="py-2 px-3 text-right">Attendance</th>
                   <th className="py-2 px-3 text-right">Invigilator Sign</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
-                {examApp.subjects.map((sub, i) => (
-                  <tr key={sub}>
-                    <td className="py-2 px-3 font-mono font-semibold text-[#475569]">{course?.code}-10{i + 1}</td>
-                    <td className="py-2 px-3 font-semibold text-[#0F172A]">{sub}</td>
-                    <td className="py-2 px-3 text-right font-mono tabular-nums text-[#15803D] font-semibold">
+                {scheduledPapers.map((paper, i) => (
+                  <tr key={`${paper.code}-${i}`}>
+                    <td className="py-2.5 px-3 font-mono font-semibold text-[#475569] whitespace-nowrap align-top">
+                      {paper.code}
+                    </td>
+                    <td className="py-2.5 px-3 align-top">
+                      <div className="font-semibold text-[#0F172A]">{paper.title}</div>
+                      <div className="text-[11px] text-[#64748B] mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span>{paper.examType}</span>
+                        <span className="text-[#CBD5E1]">·</span>
+                        <span className="inline-flex items-center gap-1 font-mono font-medium text-[#0F294A] tabular-nums">
+                          <Calendar className="w-3 h-3 text-[#C2571A]" />
+                          {paper.examDate}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 align-top whitespace-nowrap">
+                      <div className="font-mono font-bold text-[#0F294A] tabular-nums">{paper.examDate}</div>
+                      <div className="font-mono text-[10px] text-[#64748B] mt-0.5">{paper.slot}</div>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#15803D] font-semibold align-top whitespace-nowrap">
                       {examApp.attendancePercent}%
                     </td>
-                    <td className="py-2 px-3 text-right text-[#94A3B8]">__________</td>
+                    <td className="py-2.5 px-3 text-right text-[#94A3B8] align-top whitespace-nowrap">
+                      __________
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -883,3 +909,220 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ payment, university,
     </ModalDialog>
   );
 };
+
+interface ApplicationAcknowledgementModalProps {
+  application: AdmissionApplication;
+  student?: StudentProfile;
+  university?: University;
+  college?: College;
+  course?: Course;
+  payment?: PaymentTransaction;
+  onClose: () => void;
+}
+
+const VerificationQrBlock: React.FC<{ seed: string }> = ({ seed }) => {
+  const hash = useMemo(() => {
+    let acc = 0;
+    for (let i = 0; i < seed.length; i += 1) {
+      acc = (acc * 31 + seed.charCodeAt(i)) % 997;
+    }
+    return acc;
+  }, [seed]);
+
+  const cells = useMemo(
+    () =>
+      Array.from({ length: 121 }, (_, idx) => {
+        const r = Math.floor(idx / 11);
+        const c = idx % 11;
+        const corner = (r < 3 && c < 3) || (r < 3 && c > 7) || (r > 7 && c < 3);
+        return corner || (r * 7 + c * 5 + hash) % 3 !== 0;
+      }),
+    [hash]
+  );
+
+  return (
+    <div className="inline-flex flex-col items-center gap-1 p-2 rounded border border-[#CBD5E1] bg-white">
+      <div className="grid grid-cols-11 gap-px bg-white" aria-hidden="true">
+        {cells.map((on, i) => (
+          <span key={i} className={`w-1.5 h-1.5 ${on ? 'bg-[#0F294A]' : 'bg-white'}`} />
+        ))}
+      </div>
+      <span className="font-mono text-[9px] text-[#64748B]">VERIFY QR</span>
+    </div>
+  );
+};
+
+export const ApplicationAcknowledgementModal: React.FC<ApplicationAcknowledgementModalProps> = ({
+  application,
+  student,
+  university,
+  college,
+  course,
+  payment,
+  onClose,
+}) => {
+  const [zoom, setZoom] = useState<ZoomLevel>(100);
+  const sheetWidth = zoom === 80 ? '560px' : zoom === 100 ? '680px' : zoom === 120 ? '780px' : '100%';
+
+  return (
+    <ModalDialog
+      title="Official Admission Application Acknowledgement"
+      subtitle={`${application.id} · ${formatSessionShort(application.sessionId)}`}
+      onClose={onClose}
+      maxWidthClass="max-w-4xl"
+      closeLabel="Close Acknowledgement"
+      footerActions={
+        <button
+          type="button"
+          onClick={() => window.print()}
+          className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#C2571A] hover:bg-[#9E4312] rounded-md cursor-pointer"
+        >
+          <Printer className="w-3.5 h-3.5" />
+          <span>Print / Save PDF</span>
+        </button>
+      }
+    >
+      <ZoomToolbar
+        zoom={zoom}
+        setZoom={setZoom}
+        metaLeft={`App No: ${application.id} · Submitted ${formatDateTimeDDMMYYYY(application.submittedAt)}`}
+      />
+      <div className="p-4 sm:p-6 bg-[#F1F5F9] overflow-x-auto">
+        <div
+          className="mx-auto bg-[#FFFEFA] border-2 border-[#0F294A] rounded-md p-5 sm:p-8 space-y-5 shadow-xs transition-all"
+          style={{ maxWidth: sheetWidth }}
+        >
+          {/* Official Header */}
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#0F294A] pb-4">
+            <div className="flex items-center gap-3.5">
+              <InstitutionLogo
+                code={university?.code ?? 'SCP'}
+                color={university?.brandColor ?? '#0F294A'}
+                kind="university"
+                size="lg"
+              />
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-widest text-[#C2571A]">
+                  State Chancellor Portal · Common Admission Portal
+                </div>
+                <h2 className="text-lg sm:text-xl font-bold text-[#0F294A] leading-tight mt-0.5">
+                  {university?.name ?? 'State Higher Education University'}
+                </h2>
+                <p className="text-xs text-[#475569] mt-0.5">
+                  Application Acknowledgement Receipt — Academic Session {formatSessionShort(application.sessionId)}
+                </p>
+              </div>
+            </div>
+            <OfficialVerificationStamp
+              label={application.paymentStatus === 'Verified' ? 'FEE PAID · LOCKED' : 'PROVISIONAL RECEIPT'}
+              sublabel={formatDateDDMMYYYY(application.submittedAt)}
+              tone={application.paymentStatus === 'Verified' ? 'emerald' : 'amber'}
+            />
+          </div>
+
+          {/* Application Number + QR Banner */}
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 rounded-md bg-[#EEF4FA] border border-[#0F294A]/20 p-4">
+            <div className="space-y-1">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-[#475569]">
+                Unique Application Number
+              </div>
+              <div className="font-mono text-xl font-extrabold text-[#0F294A] tracking-tight">
+                {application.id}
+              </div>
+              <div className="text-xs text-[#475569] font-mono">
+                Submitted: {formatDateTimeDDMMYYYY(application.submittedAt)} · Status: {application.status.replace(/_/g, ' ').toUpperCase()}
+              </div>
+            </div>
+            <VerificationQrBlock seed={`${application.id}-${student?.apaarId ?? application.studentId}`} />
+          </div>
+
+          {/* Candidate Details + Portrait */}
+          <div className="flex flex-col sm:flex-row gap-5 border border-[#CBD5E1] rounded-md p-4 bg-white">
+            <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <div className="text-[11px] text-[#64748B]">Applicant Full Name</div>
+                <div className="font-bold text-sm text-[#0F172A] mt-0.5">{application.studentName}</div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[#64748B]">12-Digit APAAR / ABC ID</div>
+                <div className="font-mono font-bold text-[#0F294A] mt-0.5 tabular-nums">
+                  {student?.apaarId ?? 'Linked'} {student?.abcId ? `· ${student.abcId}` : ''}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[#64748B]">Reservation Category</div>
+                <div className="font-semibold text-[#0F172A] mt-0.5">{application.category}</div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[#64748B]">Qualifying Marks &amp; Stream</div>
+                <div className="font-mono font-semibold text-[#0F172A] mt-0.5 tabular-nums">
+                  {application.percentageMarks.toFixed(1)}% · {application.stream}
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <div className="text-[11px] text-[#64748B]">Institution &amp; Programme Preference</div>
+                <div className="font-semibold text-[#0F172A] mt-0.5">
+                  {course?.name ?? application.allottedCourseId ?? application.preferences[0]?.courseId} ({course?.code ?? 'PRG'}) —{' '}
+                  {college?.name ?? application.allottedCollegeId ?? application.preferences[0]?.collegeId}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[#64748B]">Application Fee Payment</div>
+                <div className="font-mono font-semibold text-[#15803D] mt-0.5 tabular-nums">
+                  {application.paymentStatus === 'Verified'
+                    ? `INR ${(payment?.amount ?? application.applicationFee ?? 500).toLocaleString('en-IN')} · Paid`
+                    : application.paymentStatus}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[#64748B]">Payment Reference</div>
+                <div className="font-mono text-[#0F172A] mt-0.5">
+                  {payment?.gatewayRef ?? application.paymentTxnId ?? 'Verified via Treasury'}
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-row sm:flex-col items-center justify-center gap-2 shrink-0 sm:border-l sm:border-[#E2E8F0] sm:pl-4">
+              <StudentAvatar
+                student={student}
+                name={application.studentName}
+                studentId={application.studentId}
+                size="passport"
+                shape="passport"
+              />
+              <div className="text-[10px] font-mono text-center text-[#15803D] font-semibold">
+                PRE-ELIGIBILITY PASS
+              </div>
+            </div>
+          </div>
+
+          {/* Attached Documents Summary */}
+          <div>
+            <h3 className="text-xs font-bold text-[#0F294A] uppercase tracking-wide mb-2">
+              Submitted Documents Checklist ({application.documents.length})
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+              {application.documents.map((doc) => (
+                <div key={doc.id} className="flex items-center justify-between gap-2 px-3 py-2 bg-white border border-[#CBD5E1] rounded">
+                  <span className="font-medium text-[#0F172A] truncate">{doc.docType}</span>
+                  <span className="font-mono text-[10px] text-[#15803D] shrink-0">{doc.verified}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Footer Note */}
+          <div className="pt-4 border-t border-[#CBD5E1] flex flex-col sm:flex-row sm:items-end justify-between gap-3 text-[11px] text-[#475569]">
+            <p className="max-w-md leading-relaxed">
+              Retain this acknowledgement receipt for institutional scrutiny, merit counselling, and final seat allotment verification.
+            </p>
+            <div className="sm:text-right font-mono text-[10px] text-[#64748B]">
+              <div className="font-bold text-[#0F294A]">State Admission Authority</div>
+              <div>Ref {application.id} · {formatDateDDMMYYYY(application.submittedAt)}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </ModalDialog>
+  );
+};
+

@@ -6,6 +6,7 @@ import {
   CategorySeatMatrix,
   Course,
   ExamApplication,
+  GrievanceTicket,
   MeritList,
   NoticeCircular,
   PaymentTransaction,
@@ -15,6 +16,7 @@ import {
   StudentRegistration,
 } from '../types/portal';
 import { getDefaultStudentPhoto } from '../utils/studentPhotos';
+import { DEFAULT_GRIEVANCE_SLA_POLICIES } from '../utils/grievanceSla';
 
 export const ACADEMIC_YEAR_OPTIONS = [
   { id: 'SES-2026-27', shortLabel: '2026–27', label: 'Academic Year 2026–27 (Active)' },
@@ -632,6 +634,189 @@ export function enrichSeedWithAnnualLifecycle(base: PortalState): PortalState {
     });
   }
 
+  const nowMs = Date.now();
+  const daysAgoIso = (days: number) => new Date(nowMs - days * 86400000).toISOString();
+  const daysFromNowIso = (days: number) => new Date(nowMs + days * 86400000).toISOString();
+
+  const normalizedBaseGrievances: GrievanceTicket[] = base.grievances.map((g, idx) => ({
+    ...g,
+    sessionId: g.sessionId ?? 'SES-2026-27',
+    escalationLevel: g.escalationLevel ?? (g.status === 'Escalated' ? 1 : 0),
+    assignedToName:
+      g.assignedToName ??
+      (idx === 0
+        ? 'CA Vikramaditya Rao (Finance & Scholarship Cell)'
+        : idx === 1
+          ? 'Shri R. K. Verma (Examination Branch Controller)'
+          : 'Dr. P. K. Mohanty (College Nodal Officer)'),
+    assignedToRole: g.assignedToRole ?? (g.status === 'Escalated' ? 'University Nodal Officer' : 'College Nodal Officer'),
+    createdAt: idx === 0 ? daysAgoIso(2) : idx === 1 ? daysAgoIso(6) : daysAgoIso(11),
+    slaDeadline: idx === 0 ? daysFromNowIso(1) : idx === 1 ? daysFromNowIso(1) : daysAgoIso(1),
+    slaHoursRemaining: idx === 0 ? 24 : idx === 1 ? 18 : 0,
+  }));
+
+  const lifecycleGrievances: GrievanceTicket[] = [
+    {
+      id: 'GRV-2026-0415',
+      studentId: 'STU-2026-001',
+      studentName: 'Ananya Verma',
+      universityId: 'UNI-001',
+      collegeId: 'COL-001',
+      sessionId: 'SES-2026-27',
+      category: 'Certificates / DigiLocker',
+      subject: 'Semester I APAAR Credit Sync & Bonafide Verification',
+      description: 'Requested sync of Semester I 22 ABC credits and verified Bonafide certificate inside DigiLocker Vault.',
+      assignedQueue: 'university_cell',
+      priority: 'Medium',
+      status: 'Resolved',
+      createdAt: daysAgoIso(4),
+      resolvedAt: daysAgoIso(1),
+      slaDeadline: daysFromNowIso(3),
+      slaHoursRemaining: 48,
+      escalationLevel: 1,
+      assignedToName: 'Prof. Meera Nair (University Grievance Committee)',
+      assignedToRole: 'University Nodal Officer',
+      resolutionProofRef: 'ORDER/SCU/DL-SYNC/2026/884',
+      resolutionSummary: 'APAAR ABC credits (22 Cr) and digitally signed Bonafide certificate pushed to DigiLocker Vault.',
+      comments: [
+        {
+          id: 'CMT-415-1',
+          authorName: 'Dr. P. K. Mohanty (College Nodal Officer)',
+          authorRole: 'college_admin',
+          message: 'Forwarded to University Academic Bank of Credits cell for final signature push.',
+          createdAt: daysAgoIso(3),
+        },
+        {
+          id: 'CMT-415-2',
+          authorName: 'Prof. Meera Nair (University Grievance Committee)',
+          authorRole: 'helpdesk_operator',
+          message: 'Internal audit check: NAD/ABC ledger matched with exam controller marksheet.',
+          createdAt: daysAgoIso(2),
+          isInternal: true,
+        },
+        {
+          id: 'CMT-415-3',
+          authorName: 'Prof. Meera Nair (University Grievance Committee)',
+          authorRole: 'helpdesk_operator',
+          message: 'Resolved: Credits synced to APAAR and official certificate is now available in your DigiLocker Vault. Please rate your experience to close.',
+          createdAt: daysAgoIso(1),
+        },
+      ],
+    },
+    {
+      id: 'GRV-2026-0416',
+      studentId: 'STU-2026-002',
+      studentName: 'Rohan Deshmukh',
+      universityId: 'UNI-002',
+      collegeId: 'COL-004',
+      sessionId: 'SES-2026-27',
+      category: 'Fees / Scholarships',
+      subject: 'Post-Matric Scholarship Disbursement Delay (>15 Days Overdue)',
+      description: 'State scholarship instalment verified at college level 18 days ago but DBT credit has not yet reflected in fee ledger.',
+      assignedQueue: 'department_escalation',
+      priority: 'Critical',
+      status: 'Escalated',
+      createdAt: daysAgoIso(18),
+      slaDeadline: daysAgoIso(3),
+      slaHoursRemaining: 0,
+      escalationLevel: 2,
+      assignedToName: 'IAS Rajeshwar Prasad (State Chancellor Escalation Cell)',
+      assignedToRole: 'State Chancellor Nodal Officer',
+      escalationHistory: [
+        {
+          fromTier: 'College',
+          toTier: 'University',
+          escalatedAt: daysAgoIso(14),
+          escalatedBy: 'SLA Escalation Engine',
+          reason: 'Unresolved beyond 3-day College SLA threshold.',
+          auto: true,
+        },
+        {
+          fromTier: 'University',
+          toTier: 'State Chancellor',
+          escalatedAt: daysAgoIso(7),
+          escalatedBy: 'University Nodal Officer',
+          reason: 'Requires State Treasury DBT reconciliation batch release.',
+        },
+      ],
+      comments: [
+        {
+          id: 'CMT-416-1',
+          authorName: 'IAS Rajeshwar Prasad (State Chancellor Escalation Cell)',
+          authorRole: 'super_admin',
+          message: 'Escalated with Treasury DBT wing for urgent settlement within 48 hours.',
+          createdAt: daysAgoIso(5),
+        },
+      ],
+    },
+    {
+      id: 'GRV-2025-0311',
+      studentId: 'STU-2025-011',
+      studentName: 'Nandini Kulkarni',
+      universityId: 'UNI-001',
+      collegeId: 'COL-002',
+      sessionId: 'SES-2025-26',
+      category: 'Examination',
+      subject: '2025–26 Internal Assessment Marks Correction',
+      description: 'Lab viva internal score was updated late by department; reflected after University review.',
+      assignedQueue: 'examination_branch',
+      priority: 'High',
+      status: 'Closed',
+      createdAt: daysAgoIso(12),
+      resolvedAt: daysAgoIso(8),
+      closedAt: daysAgoIso(7),
+      slaDeadline: daysAgoIso(5),
+      slaHoursRemaining: 0,
+      escalationLevel: 1,
+      assignedToName: 'Shri R. K. Verma (Examination Branch Controller)',
+      assignedToRole: 'University Exam Cell',
+      resolutionProofRef: 'COE/REV/2025/442',
+      studentFeedback: {
+        rating: 5,
+        comment: 'Prompt correction and updated marksheet published in DigiLocker.',
+        submittedAt: daysAgoIso(7),
+      },
+      comments: [
+        {
+          id: 'CMT-311-1',
+          authorName: 'Shri R. K. Verma (Examination Branch Controller)',
+          authorRole: 'exam_controller',
+          message: 'Internal lab marks updated and revised transcript generated.',
+          createdAt: daysAgoIso(8),
+        },
+      ],
+    },
+    {
+      id: 'GRV-2024-0204',
+      studentId: 'STU-2024-021',
+      studentName: 'Aditya Patra',
+      universityId: 'UNI-003',
+      collegeId: 'COL-006',
+      sessionId: 'SES-2024-25',
+      category: 'Campus / Academic',
+      subject: 'Elective Subject Change Request Approval',
+      description: 'Requested change of interdisciplinary elective in Semester II under CBCS rules.',
+      assignedQueue: 'college_desk',
+      priority: 'Low',
+      status: 'Closed',
+      createdAt: daysAgoIso(6),
+      resolvedAt: daysAgoIso(4),
+      closedAt: daysAgoIso(3),
+      slaDeadline: daysAgoIso(3),
+      slaHoursRemaining: 0,
+      escalationLevel: 0,
+      assignedToName: 'Dr. P. K. Mohanty (College Nodal Officer)',
+      assignedToRole: 'College Nodal Officer',
+      resolutionProofRef: 'EVPC/ACAD/2024/119',
+      studentFeedback: {
+        rating: 4,
+        comment: 'Approved smoothly within college SLA timeline.',
+        submittedAt: daysAgoIso(3),
+      },
+      comments: [],
+    },
+  ];
+
   return {
     ...base,
     sessions,
@@ -642,6 +827,8 @@ export function enrichSeedWithAnnualLifecycle(base: PortalState): PortalState {
     payments: [...payments, ...histPays],
     examApplications: [...examApplications, ...histExams],
     notices: [...annualNotices, ...notices],
+    grievances: [...lifecycleGrievances, ...normalizedBaseGrievances],
+    grievanceSlaPolicies: DEFAULT_GRIEVANCE_SLA_POLICIES,
     progressions,
     seatRevisions,
     feeSchedules,

@@ -84,6 +84,13 @@ export interface University {
   brandColor?: string;
   name: string;
   city: string;
+  district?: string;
+  directoryBadge?: string;
+  listedCollegeCount?: number;
+  listedProgrammeCount?: number;
+  presenceLabel?: string;
+  presenceNote?: string;
+  admissionsLabel?: string;
   address?: string;
   email?: string;
   phone?: string;
@@ -230,6 +237,8 @@ export interface StudentProfile {
   category: 'General' | 'OBC' | 'SC' | 'ST' | 'EWS';
   email: string;
   mobile: string;
+  emailVerified?: boolean;
+  mobileVerified?: boolean;
   address: string;
   district: string;
   aadhaarLast4: string;
@@ -570,6 +579,24 @@ export interface GrievanceComment {
   authorRole: RoleId;
   message: string;
   createdAt: string;
+  isInternal?: boolean;
+}
+
+export interface GrievanceSlaPolicy {
+  category: GrievanceTicket['category'];
+  collegeDays: number;
+  universityDays: number;
+  stateDays: number;
+  defaultQueue: string;
+}
+
+export interface GrievanceEscalationEntry {
+  fromTier: string;
+  toTier: string;
+  escalatedAt: string;
+  escalatedBy: string;
+  reason: string;
+  auto?: boolean;
 }
 
 export interface GrievanceTicket {
@@ -578,16 +605,44 @@ export interface GrievanceTicket {
   studentName: string;
   universityId: string;
   collegeId: string;
-  category: 'Admission' | 'Payment & Refund' | 'Document Verification' | 'Examination' | 'Registration' | 'Technical';
+  sessionId?: string;
+  category:
+    | 'Admission'
+    | 'Payment & Refund'
+    | 'Fees / Scholarships'
+    | 'Document Verification'
+    | 'Certificates / DigiLocker'
+    | 'Examination'
+    | 'Registration'
+    | 'Campus / Academic'
+    | 'Technical';
   subject: string;
   description: string;
   assignedQueue: string;
   priority: 'Low' | 'Medium' | 'High' | 'Critical';
-  status: 'Open' | 'In Progress' | 'Escalated' | 'Resolved' | 'Closed';
+  status:
+    | 'Submitted'
+    | 'Assigned'
+    | 'Open'
+    | 'In Progress'
+    | 'Escalated'
+    | 'Resolved'
+    | 'Closed'
+    | 'Reopened';
   createdAt: string;
   slaDeadline: string;
   slaHoursRemaining: number;
   comments: GrievanceComment[];
+  assignedToName?: string;
+  assignedToRole?: string;
+  escalationLevel?: number; // 0 = College, 1 = University, 2 = State Chancellor
+  escalationHistory?: GrievanceEscalationEntry[];
+  attachmentName?: string;
+  resolutionProofRef?: string;
+  resolutionSummary?: string;
+  resolvedAt?: string;
+  closedAt?: string;
+  studentFeedback?: { rating: number; comment: string; submittedAt: string };
   decisionReport?: GrievanceDecisionReport;
 }
 
@@ -664,6 +719,7 @@ export interface PortalState {
   examApplications: ExamApplication[];
   notices: NoticeCircular[];
   grievances: GrievanceTicket[];
+  grievanceSlaPolicies?: GrievanceSlaPolicy[];
   notifications: PortalNotification[];
   masterChangeRequests: MasterChangeRequest[];
   progressions: StudentProgressionRecord[];
