@@ -84,6 +84,13 @@ export interface University {
   brandColor?: string;
   name: string;
   city: string;
+  district?: string;
+  directoryBadge?: string;
+  listedCollegeCount?: number;
+  listedProgrammeCount?: number;
+  presenceLabel?: string;
+  presenceNote?: string;
+  admissionsLabel?: string;
   address?: string;
   email?: string;
   phone?: string;
@@ -588,6 +595,12 @@ export interface GrievanceTicket {
   slaDeadline: string;
   slaHoursRemaining: number;
   comments: GrievanceComment[];
+  assignedToName?: string;
+  assignedToRole?: string;
+  escalationLevel?: number;
+  resolvedAt?: string;
+  closedAt?: string;
+  studentFeedback?: { rating: number; comment: string; submittedAt: string };
   decisionReport?: GrievanceDecisionReport;
 }
 

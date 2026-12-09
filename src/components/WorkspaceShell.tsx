@@ -276,7 +276,7 @@ const ALL_ROLES: RoleId[] = [
   'super_admin',
 ];
 
-export const WorkspaceShell: React.FC = () => {
+export const WorkspaceShell: React.FC<{ onOpenStudentApp?: () => void }> = ({ onOpenStudentApp }) => {
   const {
     state,
     currentUser,
@@ -426,9 +426,12 @@ export const WorkspaceShell: React.FC = () => {
       {/* Desktop Fixed Sidebar (256px) */}
       <aside className="no-print hidden lg:flex lg:flex-col lg:w-[256px] lg:fixed lg:inset-y-0 bg-[#0F294A] text-white border-r border-[#163A66]">
         <div className="h-16 px-5 flex items-center border-b border-white/10">
-          <span className="text-[15px] font-bold tracking-tight truncate" style={{ fontFamily: 'var(--font-display)' }}>
-            {t('portalName', language)}
-          </span>
+          <div className="min-w-0">
+            <span className="block text-[15px] font-semibold tracking-tight truncate" style={{ fontFamily: 'var(--font-display)' }}>
+              {t('portalName', language)}
+            </span>
+            <span className="mt-1 block h-0.5 w-8 rounded-full bg-[#E8A06A]" />
+          </div>
         </div>
 
         <div className="px-5 py-3.5 border-b border-white/10">
@@ -455,7 +458,7 @@ export const WorkspaceShell: React.FC = () => {
                       key={item.id}
                       type="button"
                       onClick={() => selectNav(item.id)}
-                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-[13px] transition-colors cursor-pointer ${
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-[13px] leading-5 transition-colors cursor-pointer ${
                         active
                           ? 'bg-white text-[#0F294A] font-semibold'
                           : 'text-[#CBD5E1] font-medium hover:bg-white/10 hover:text-white'
@@ -671,22 +674,22 @@ export const WorkspaceShell: React.FC = () => {
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             {/* Global Academic Year Selector */}
             <label
-              className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 rounded-md border border-[#CBD5E1] bg-[#EEF4FA]/80 hover:border-[#0F294A]/40 transition-colors"
-              title="Switch Active Academic Year"
+              className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-md border border-[#CBD5E1] bg-white hover:border-[#0F294A]/40 transition-colors"
+              title="Switch active academic year"
             >
               <Calendar className="w-3.5 h-3.5 text-[#0F294A] shrink-0" />
               <span className="hidden xl:inline text-[11px] font-semibold text-[#475569] uppercase tracking-wide">
-                AY
+                Year
               </span>
               <select
-                aria-label="Global Academic Year Selector"
+                aria-label="Global academic year"
                 value={selectedSessionId}
                 onChange={(e) => setSelectedSessionId(e.target.value)}
-                className="bg-transparent text-xs font-mono font-bold text-[#0F294A] focus:outline-none cursor-pointer pr-1"
+                className="max-w-[5.5rem] bg-transparent border-0 p-0 text-[13px] font-mono font-semibold text-[#0F294A] focus:outline-none cursor-pointer"
               >
                 {ACADEMIC_YEAR_OPTIONS.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
+                  <option key={opt.id} value={opt.id} title={opt.label}>
+                    {opt.shortLabel}
                   </option>
                 ))}
               </select>
@@ -698,7 +701,7 @@ export const WorkspaceShell: React.FC = () => {
               onClick={() => setSearchModalOpen(true)}
               aria-label="Global search (Ctrl+K)"
               title="Global Search (Ctrl+K)"
-              className="hidden md:inline-flex items-center justify-between gap-3 min-h-[38px] w-48 lg:w-56 px-3 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] hover:bg-white hover:border-[#0F294A]/40 text-xs text-[#64748B] transition-colors cursor-pointer"
+              className="hidden md:inline-flex items-center justify-between gap-3 h-9 w-48 lg:w-56 px-3 rounded-md border border-[#CBD5E1] bg-white hover:border-[#0F294A]/40 text-[13px] text-[#64748B] transition-colors cursor-pointer"
             >
               <span className="inline-flex items-center gap-2 truncate">
                 <Search className="w-3.5 h-3.5 text-[#0F294A] shrink-0" />
@@ -713,7 +716,7 @@ export const WorkspaceShell: React.FC = () => {
               onClick={() => setSearchModalOpen(true)}
               aria-label="Open global search"
               title="Global Search"
-              className="md:hidden min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-md border border-[#CBD5E1] bg-white text-[#0F294A] hover:bg-[#EEF4FA] transition-colors cursor-pointer"
+              className="md:hidden h-9 w-9 inline-flex items-center justify-center rounded-md border border-[#CBD5E1] bg-white text-[#0F294A] hover:bg-[#EEF4FA] transition-colors cursor-pointer"
             >
               <Search className="w-4 h-4" />
             </button>
@@ -723,7 +726,7 @@ export const WorkspaceShell: React.FC = () => {
               onClick={() => setNotifDrawerOpen(true)}
               aria-label={`Open notifications (${unreadCount} unread)`}
               title="Notifications"
-              className="relative min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-md border border-[#CBD5E1] bg-white text-[#0F294A] hover:bg-[#EEF4FA] transition-colors cursor-pointer"
+              className="relative h-9 w-9 inline-flex items-center justify-center rounded-md border border-[#CBD5E1] bg-white text-[#0F294A] hover:bg-[#EEF4FA] transition-colors cursor-pointer"
             >
               <Bell className="w-4 h-4" />
               {unreadCount > 0 && (
@@ -732,6 +735,15 @@ export const WorkspaceShell: React.FC = () => {
                 </span>
               )}
             </button>
+            {onOpenStudentApp && (
+              <button
+                type="button"
+                onClick={onOpenStudentApp}
+                className="hidden xl:inline-flex items-center h-9 px-3 rounded-md border border-[#0F294A] text-[13px] font-semibold text-[#0F294A] hover:bg-[#EEF4FA] cursor-pointer"
+              >
+                Student App
+              </button>
+            )}
             <div className="inline-flex items-center rounded-md border border-[#CBD5E1] bg-[#F7F8FA] p-0.5">
               <button
                 type="button"

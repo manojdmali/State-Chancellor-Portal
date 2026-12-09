@@ -149,6 +149,7 @@ interface PortalContextValue {
     semester: string;
     attendancePercent: number;
     method: PaymentTransaction['method'];
+    subjects?: string[];
   }) => ExamApplication;
   submitRevaluationRequest: (examAppId: string, subject: string, reason: string) => void;
   updateExamApplication: (
@@ -273,7 +274,7 @@ function loadInitialState(): PortalState {
 
         const mergedUniversities = parsed.universities.map((u) => {
           const seedU = seedUniById.get(u.id);
-          return {
+          const merged = {
             ...(seedU ?? {}),
             ...u,
             admissionSteps:
@@ -281,7 +282,32 @@ function loadInitialState(): PortalState {
                 ? u.admissionSteps
                 : seedU?.admissionSteps ?? buildDefaultAdmissionSteps(u.id, 'cap'),
           };
+          if (!seedU) return merged;
+          return {
+            ...merged,
+            name: seedU.name,
+            code: seedU.code,
+            city: seedU.city,
+            district: seedU.district,
+            address: seedU.address,
+            universityType: seedU.universityType,
+            brandColor: seedU.brandColor,
+            directoryBadge: seedU.directoryBadge,
+            listedCollegeCount: seedU.listedCollegeCount,
+            listedProgrammeCount: seedU.listedProgrammeCount,
+            presenceLabel: seedU.presenceLabel,
+            presenceNote: seedU.presenceNote,
+            admissionsLabel: seedU.admissionsLabel,
+            departmentsCount: seedU.departmentsCount,
+            established: seedU.established,
+            viceChancellor: seedU.viceChancellor,
+          };
         });
+        const parsedUniIds = new Set(mergedUniversities.map((u) => u.id));
+        const universitiesWithDirectory = [
+          ...mergedUniversities,
+          ...SEED_PORTAL_STATE.universities.filter((u) => !parsedUniIds.has(u.id)),
+        ];
 
         const parsedColIds = new Set((parsed.colleges ?? []).map((c) => c.id));
         const mergedColleges = [
@@ -339,7 +365,7 @@ function loadInitialState(): PortalState {
         return {
           ...SEED_PORTAL_STATE,
           ...parsed,
-          universities: mergedUniversities,
+          universities: universitiesWithDirectory,
           colleges: mergedColleges,
           courses: mergedCourses,
           students: mergedStudents,
@@ -1642,7 +1668,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return newRegs.length;
   };
 
-  const submitExamForm: PortalContextValue['submitExamForm'] = ({ registration, semester, attendancePercent, method }) => {
+  const submitExamForm: PortalContextValue['submitExamForm'] = ({ registration, semester, attendancePercent, method, subjects }) => {
     const course = state.courses.find((c) => c.id === registration.courseId);
     const now = new Date().toISOString();
     const nextExamNum = nextSeqFromIds(state.examApplications.map((e) => e.id), 1);
@@ -1677,7 +1703,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       courseId: registration.courseId,
       semester,
       examSession: 'Spring 2027 End-Semester Exam',
-      subjects: registration.subjects,
+      subjects: subjects && subjects.length > 0 ? subjects : registration.subjects,
       attendancePercent,
       feeStatus: 'Verified',
       feeTxnId: txnId,

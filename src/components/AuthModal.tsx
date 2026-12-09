@@ -30,7 +30,7 @@ interface AuthModalProps {
 const ORDERED_ROLES: Array<{ role: RoleId; scope: string; username: string; demoEmail: string }> = [
   { role: 'student', scope: 'Ananya Verma (STU-2026-001)', username: 'ananya_01', demoEmail: 'ananya.verma@student.edu.in' },
   { role: 'college_admin', scope: 'GSAC Constituent College (COL-001)', username: 'coladmin_gsac', demoEmail: 'coladmin.gsac@stateedu.gov.in' },
-  { role: 'university_admin', scope: 'State Central University (UNI-001)', username: 'uniadmin_scu', demoEmail: 'uniadmin.scu@stateedu.gov.in' },
+  { role: 'university_admin', scope: 'Utkal University (UNI-001)', username: 'uniadmin_scu', demoEmail: 'uniadmin.scu@stateedu.gov.in' },
   { role: 'admission_officer', scope: 'Scrutiny & Merit Desk (UNI-001)', username: 'admission_scu', demoEmail: 'admission.scu@stateedu.gov.in' },
   { role: 'exam_controller', scope: 'Exam & Results Cell (UNI-001)', username: 'coe_scu', demoEmail: 'coe.scu@stateedu.gov.in' },
   { role: 'finance_officer', scope: 'State Fee Reconciliation (State-Wide)', username: 'finance_he', demoEmail: 'finance.he@stateedu.gov.in' },

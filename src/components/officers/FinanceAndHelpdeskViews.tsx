@@ -142,7 +142,7 @@ export const FinanceOfficerView: React.FC<DetailNavProps> = ({ onOpenDetail }) =
         >
           {ACADEMIC_YEAR_OPTIONS.map((opt) => (
             <option key={opt.id} value={opt.id}>
-              AY {opt.label}
+              {opt.shortLabel}
             </option>
           ))}
         </select>
@@ -495,6 +495,7 @@ export const HelpdeskOperatorView: React.FC<DetailNavProps> = ({ onOpenDetail })
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [replyText, setReplyText] = useState('');
+  const [assigneeName, setAssigneeName] = useState('');
   const [evaluatingId, setEvaluatingId] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
 
@@ -513,7 +514,17 @@ export const HelpdeskOperatorView: React.FC<DetailNavProps> = ({ onOpenDetail })
       (g) => g.status === 'Escalated' || (g.status !== 'Resolved' && g.slaHoursRemaining <= 12)
     ).length;
     const resolvedCount = scopedGrievances.filter((g) => g.status === 'Resolved').length;
-    return { total: scopedGrievances.length, openCount, urgentCount, resolvedCount };
+    const closedCount = scopedGrievances.filter((g) => g.status === 'Closed').length;
+    const escalatedCount = scopedGrievances.filter((g) => g.status === 'Escalated' || (g.escalationLevel ?? 0) > 0).length;
+    const ageHours = (createdAt: string) => Math.max(0, (Date.now() - new Date(createdAt).getTime()) / 3600000);
+    const openTickets = scopedGrievances.filter((g) => g.status !== 'Resolved' && g.status !== 'Closed');
+    const ageing = {
+      under24: openTickets.filter((g) => ageHours(g.createdAt) < 24).length,
+      under48: openTickets.filter((g) => ageHours(g.createdAt) >= 24 && ageHours(g.createdAt) < 48).length,
+      under72: openTickets.filter((g) => ageHours(g.createdAt) >= 48 && ageHours(g.createdAt) < 72).length,
+      over72: openTickets.filter((g) => ageHours(g.createdAt) >= 72).length,
+    };
+    return { total: scopedGrievances.length, openCount, urgentCount, resolvedCount, closedCount, escalatedCount, ageing };
   }, [scopedGrievances]);
 
   const filteredGrievances = useMemo(() => {

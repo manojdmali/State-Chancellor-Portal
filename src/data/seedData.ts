@@ -16,6 +16,7 @@ import {
   StudentRegistration,
 } from '../types/portal';
 import { enrichSeedWithAnnualLifecycle } from './annualLifecycleSeed';
+import { ODISHA_UNIVERSITIES } from './odishaUniversities';
 
 export function buildDefaultAdmissionSteps(prefix: string, mode: 'cap' | 'school' | 'skill' = 'cap'): AdmissionStepConfig[] {
   if (mode === 'school') {
@@ -245,7 +246,7 @@ const DISTRICTS = [
 ];
 
 const BOARDS = [
-  'State Academic Council', 'CBSE', 'CISCE', 'State Central University',
+  'State Academic Council', 'CBSE', 'CISCE', 'Utkal University',
 ];
 
 const CATEGORIES: StudentProfile['category'][] = [
@@ -384,7 +385,7 @@ function buildExpandedRecords() {
     const courseSpec = COURSE_CATALOG[idx % COURSE_CATALOG.length];
     const secondSpec = COURSE_CATALOG[(idx + 1) % COURSE_CATALOG.length];
     const board = courseSpec.courseId === 'CRS-004' || courseSpec.courseId === 'CRS-006'
-      ? 'State Central University'
+      ? 'Utkal University'
       : BOARDS[idx % 3];
 
     const status = STATUS_CYCLE[idx % STATUS_CYCLE.length];
@@ -1055,7 +1056,7 @@ const CORE_APPLICATIONS: AdmissionApplication[] = [
     sessionId: 'SES-2026-27',
     category: 'SC',
     qualifyingExam: 'B.Sc. Physics (Hons)',
-    boardOrUniversity: 'State Central University',
+    boardOrUniversity: 'Utkal University',
     stream: 'B.Sc. Physics',
     percentageMarks: 78.5,
     subjectsStudied: ['Physics', 'Mathematics', 'Chemistry'],
@@ -1186,7 +1187,7 @@ const MERIT_LISTS: MeritList[] = [
 const EXTRA_NOTICES: NoticeCircular[] = [
   {
     id: 'NOT-2026-04',
-    title: 'North Regional Technical University: B.Tech. Civil Engineering Final Merit List Round 1',
+    title: 'Sambalpur University: B.Tech. Civil Engineering Final Merit List Round 1',
     titleHi: 'उत्तर क्षेत्रीय तकनीकी विश्वविद्यालय: बी.टेक सिविल इंजीनियरिंग अंतिम मेरिट सूची',
     scope: 'University',
     universityId: 'UNI-002',
@@ -1220,7 +1221,7 @@ const EXTRA_NOTICES: NoticeCircular[] = [
   },
   {
     id: 'NOT-2026-07',
-    title: 'Eastern Valley General University: PG M.A. Public Administration Counselling Schedule',
+    title: 'Berhampur University: PG M.A. Public Administration Counselling Schedule',
     titleHi: 'पूर्वी घाटी सामान्य विश्वविद्यालय: एम.ए. लोक प्रशासन काउंसलिंग समय-सारणी',
     scope: 'University',
     universityId: 'UNI-003',
@@ -1269,71 +1270,31 @@ const EXTRA_NOTICES: NoticeCircular[] = [
 ];
 
 const BASE_SEED_PORTAL_STATE: PortalState = {
-  universities: [
-    {
-      id: 'UNI-001',
-      code: 'SCU',
-      aisheCode: 'U-0214',
-      naacGrade: 'A++',
-      universityType: 'State Public University',
+  universities: ODISHA_UNIVERSITIES.map((row, index) => {
+    const id = `UNI-${String(index + 1).padStart(3, '0')}`;
+    return {
+      id,
+      code: row.code,
+      universityType: row.universityType,
       brandColor: '#0F294A',
-      name: 'State Central University',
-      city: 'Capital City',
-      address: 'Chancellor Bhavan Road, Academic Enclave, Capital City – 834001',
-      email: 'registrar@scu.stateedu.gov.in',
-      phone: '+91-651-2204100',
-      website: 'https://scu.stateedu.gov.in',
-      established: 1960,
-      viceChancellor: 'Prof. Dr. Rajeshwar Prasad',
-      facultyCount: 412,
-      departmentsCount: 28,
-      admissionSteps: buildDefaultAdmissionSteps('UNI-001', 'cap'),
-      approvalStatus: 'Approved',
+      name: row.name,
+      city: row.city,
+      district: row.district,
+      address: `${row.city}, ${row.district} district, Odisha`,
+      established: row.established,
+      viceChancellor: 'Vice-Chancellor',
+      directoryBadge: row.directoryBadge,
+      listedCollegeCount: row.listedCollegeCount,
+      listedProgrammeCount: row.listedProgrammeCount,
+      presenceLabel: row.presenceLabel,
+      presenceNote: row.presenceNote,
+      admissionsLabel: 'Open',
+      departmentsCount: row.listedProgrammeCount,
+      admissionSteps: buildDefaultAdmissionSteps(id, 'cap'),
+      approvalStatus: 'Approved' as const,
       active: true,
-    },
-    {
-      id: 'UNI-002',
-      code: 'NRTU',
-      aisheCode: 'U-0348',
-      naacGrade: 'A+',
-      universityType: 'State Technical University',
-      brandColor: '#0F766E',
-      name: 'North Regional Technical University',
-      city: 'Northern Industrial Hub',
-      address: 'Sector 4 Knowledge Park, Northern Industrial Hub – 827004',
-      email: 'registrar@nrtu.stateedu.gov.in',
-      phone: '+91-6542-240910',
-      website: 'https://nrtu.stateedu.gov.in',
-      established: 1984,
-      viceChancellor: 'Prof. Dr. Meenakshi Deshmukh',
-      facultyCount: 318,
-      departmentsCount: 19,
-      admissionSteps: buildDefaultAdmissionSteps('UNI-002', 'cap'),
-      approvalStatus: 'Approved',
-      active: true,
-    },
-    {
-      id: 'UNI-003',
-      code: 'EVGU',
-      aisheCode: 'U-0519',
-      naacGrade: 'A',
-      universityType: 'Affiliating General University',
-      brandColor: '#C2571A',
-      name: 'Eastern Valley General University',
-      city: 'East Valley Town',
-      address: 'University Campus Lane, East Valley Town – 831012',
-      email: 'registrar@evgu.stateedu.gov.in',
-      phone: '+91-657-2318450',
-      website: 'https://evgu.stateedu.gov.in',
-      established: 1998,
-      viceChancellor: 'Prof. Dr. Arvind Tiwari',
-      facultyCount: 245,
-      departmentsCount: 16,
-      admissionSteps: buildDefaultAdmissionSteps('UNI-003', 'cap'),
-      approvalStatus: 'Approved',
-      active: true,
-    },
-  ],
+    };
+  }),
   colleges: [
     {
       id: 'COL-001',
@@ -2163,7 +2124,7 @@ const BASE_SEED_PORTAL_STATE: PortalState = {
           id: 'DL-001-ADM',
           uri: 'in.gov.scu-ALLOT-2026-00101',
           docType: 'Admission Allotment',
-          issuer: 'State Central University · GSAC Constituent College',
+          issuer: 'Utkal University · GSAC Constituent College',
           issuedOn: '2026-07-12',
           verified: true,
           syncedAt: '2026-07-12T14:20:00Z',
@@ -2361,7 +2322,7 @@ const BASE_SEED_PORTAL_STATE: PortalState = {
           id: 'DL-005-RES',
           uri: 'in.gov.scu-DEGREE-2026-55901',
           docType: 'Semester Result',
-          issuer: 'State Central University (NAD / ABC)',
+          issuer: 'Utkal University (NAD / ABC)',
           issuedOn: '2026-05-22',
           verified: true,
           syncedAt: '2026-06-08T10:32:00Z',
@@ -2369,7 +2330,7 @@ const BASE_SEED_PORTAL_STATE: PortalState = {
         },
       ],
       qualifyingExam: 'B.Sc. Physics (Hons)',
-      boardOrUniversity: 'State Central University',
+      boardOrUniversity: 'Utkal University',
       passingYear: 2026,
       stream: 'B.Sc. Physics',
       percentageMarks: 78.5,
@@ -2629,7 +2590,7 @@ const BASE_SEED_PORTAL_STATE: PortalState = {
     },
     {
       id: 'NOT-2026-02',
-      title: 'State Central University: Final Merit List Round 1 Published for B.Sc. Computer Science',
+      title: 'Utkal University: Final Merit List Round 1 Published for B.Sc. Computer Science',
       titleHi: 'राज्य केंद्रीय विश्वविद्यालय: बी.एससी. कंप्यूटर साइंस अंतिम मेरिट सूची प्रकाशित',
       scope: 'University',
       universityId: 'UNI-001',
@@ -2912,7 +2873,7 @@ const BASE_SEED_PORTAL_STATE: PortalState = {
       category: 'Admission',
       priority: 'Info',
       createdAt: '2026-12-03T10:35:00Z',
-      subjectOrCourse: 'B.Sc. Computer Science (Hons) · State Central University',
+      subjectOrCourse: 'B.Sc. Computer Science (Hons) · Utkal University',
       referenceId: 'REG-SCU-2026-000101',
       targetRoles: ['student'],
       targetStudentId: 'STU-2026-001',
@@ -3018,7 +2979,7 @@ const BASE_SEED_PORTAL_STATE: PortalState = {
       actionType: 'Update',
       targetEntityId: 'RULE-005',
       title: 'Add Lateral Entry AICTE Diploma Eligibility for B.Tech. Civil Engineering',
-      summary: 'North Regional Technical University Senate recommends permitting 3-Year AICTE Civil Engineering Diploma holders with 55% aggregate under v3.1.',
+      summary: 'Sambalpur University Senate recommends permitting 3-Year AICTE Civil Engineering Diploma holders with 55% aggregate under v3.1.',
       requestedBy: 'Prof. Kavita Nair',
       requestedRole: 'university_admin',
       requestedAt: '2026-12-05T09:45:00Z',

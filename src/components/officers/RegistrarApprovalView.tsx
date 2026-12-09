@@ -95,7 +95,7 @@ export const RegistrarApprovalView: React.FC<RegistrarApprovalViewProps> = ({ on
         >
           {ACADEMIC_YEAR_OPTIONS.map((opt) => (
             <option key={opt.id} value={opt.id}>
-              AY {opt.label}
+              {opt.shortLabel}
             </option>
           ))}
         </select>

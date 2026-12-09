@@ -841,7 +841,7 @@ export const ReportGeneratorView: React.FC = () => {
             >
               {ACADEMIC_YEAR_OPTIONS.map((opt) => (
                 <option key={opt.id} value={opt.id}>
-                  {opt.label}
+                  {opt.shortLabel}
                 </option>
               ))}
             </select>

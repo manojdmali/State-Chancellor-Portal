@@ -32,10 +32,11 @@ import { StatusText } from './StatusText';
 import { ModalDialog } from './ModalDialog';
 import { PaginationBar } from './PaginationBar';
 import { CategorySeatCutoffStrip, InstitutionLogo } from './InstitutionCrestAndApaar';
-import { College, NoticeCircular, RoleId } from '../types/portal';
+import { College, NoticeCircular, RoleId, University } from '../types/portal';
 
 interface PublicPortalProps {
   onOpenAuth: (tab?: 'roles' | 'login' | 'register' | 'recovery') => void;
+  onOpenStudentApp?: () => void;
 }
 
 type PublicPage = 'home' | 'institutions' | 'eligibility' | 'notices' | 'helpdesk';
@@ -127,7 +128,58 @@ const PUBLIC_FAQS = [
   },
 ];
 
-export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenAuth }) => {
+function UniversityListingCard({
+  uni,
+  located,
+  onLocate,
+  onViewCourses,
+}: {
+  uni: University;
+  located: boolean;
+  onLocate: () => void;
+  onViewCourses: () => void;
+}) {
+  return (
+    <article className="rounded-xl border border-[#E2E8F0] bg-white p-4 flex flex-col gap-3">
+      <div>
+        <h3 className="text-base font-semibold text-[#0F294A] leading-snug">{uni.name}</h3>
+        <p className="text-xs text-[#64748B] mt-1">
+          {uni.city} · {uni.district ?? 'Odisha'} district
+        </p>
+      </div>
+      <div className="flex items-center justify-between gap-2 text-[11px]">
+        <span className="px-2 py-1 rounded bg-[#EEF4FA] text-[#0F294A] font-semibold">{uni.directoryBadge ?? uni.universityType}</span>
+        <span className="inline-flex items-center gap-1 text-[#15803D] font-semibold">
+          <CheckCircle2 className="w-3.5 h-3.5" /> On portal
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div className="rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2">
+          <div className="text-xl font-semibold font-mono text-[#0F294A]">{uni.presenceLabel ?? '—'}</div>
+          <div className="text-[11px] text-[#64748B]">{uni.presenceNote ?? 'Colleges'}</div>
+        </div>
+        <div className="rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2">
+          <div className="text-xl font-semibold font-mono text-[#0F294A]">{uni.listedProgrammeCount ?? uni.departmentsCount ?? 0}</div>
+          <div className="text-[11px] text-[#64748B]">Programmes</div>
+        </div>
+      </div>
+      <div className="text-xs font-semibold text-[#15803D]">{uni.admissionsLabel ?? 'Open'} admissions</div>
+      {located && (
+        <p className="text-xs text-[#475569]">{uni.address}. A map locate service is not connected in this prototype.</p>
+      )}
+      <div className="grid grid-cols-2 gap-2">
+        <button type="button" onClick={onViewCourses} className="h-9 rounded-md bg-[#0F294A] text-white text-xs font-semibold cursor-pointer">
+          View Courses
+        </button>
+        <button type="button" onClick={onLocate} className="h-9 rounded-md border border-[#CBD5E1] text-xs font-semibold text-[#0F294A] cursor-pointer">
+          {located ? 'Hide place' : 'Locate'}
+        </button>
+      </div>
+    </article>
+  );
+}
+
+export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenAuth, onOpenStudentApp }) => {
   const { state, language, setLanguage, loginAsRole } = usePortal();
   const [activePage, setActivePage] = useState<PublicPage>('home');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -147,6 +199,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenAuth }) => {
   const [noticeCategory, setNoticeCategory] = useState<string>('All');
   const [noticePage, setNoticePage] = useState(1);
   const [selectedNotice, setSelectedNotice] = useState<NoticeCircular | null>(null);
+  const [locatedUniId, setLocatedUniId] = useState<string | null>(null);
 
   // Public Status Tracker State
   const [trackQuery, setTrackQuery] = useState('');
@@ -166,7 +219,8 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenAuth }) => {
         u.name.toLowerCase().includes(q) ||
         u.code.toLowerCase().includes(q) ||
         (u.aisheCode?.toLowerCase().includes(q) ?? false) ||
-        u.city.toLowerCase().includes(q)
+        u.city.toLowerCase().includes(q) ||
+        (u.district?.toLowerCase().includes(q) ?? false)
     );
   }, [state.universities, searchQuery]);
 
@@ -291,6 +345,15 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenAuth }) => {
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenStudentApp && (
+              <button
+                type="button"
+                onClick={onOpenStudentApp}
+                className="hidden md:inline-flex items-center justify-center min-h-[40px] px-3.5 py-2 text-xs font-semibold text-[#0F294A] bg-white border border-[#0F294A] rounded-md hover:bg-[#EEF4FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Student App
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onOpenAuth('register')}
@@ -375,6 +438,18 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenAuth }) => {
                 </div>
 
                 <div className="flex flex-col gap-2">
+                  {onOpenStudentApp && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileNavOpen(false);
+                        onOpenStudentApp();
+                      }}
+                      className="w-full min-h-[44px] px-4 py-2.5 text-xs font-semibold text-[#0F294A] border border-[#0F294A] rounded-md cursor-pointer"
+                    >
+                      Student Super App
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -486,7 +561,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenAuth }) => {
                       <button
                         type="button"
                         onClick={() => onOpenAuth('register')}
-                        className="min-h-[44px] inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-[#C2571A] rounded-md hover:bg-[#9E4312] transition-colors cursor-pointer whitespace-nowrap"
+                        className="accent-cta min-h-[44px] inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-[#C2571A] rounded-lg hover:bg-[#9E4312] transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <span>{t('applyNow', language)}</span>
                         <ArrowRight className="w-4 h-4" />
@@ -494,7 +569,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenAuth }) => {
                       <button
                         type="button"
                         onClick={() => onOpenAuth('roles')}
-                        className="min-h-[44px] inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-[#0F294A] bg-white border border-[#0F294A] rounded-md hover:bg-[#EEF4FA] transition-colors cursor-pointer whitespace-nowrap"
+                        className="min-h-[44px] inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-[#0F294A] bg-white border border-[#0F294A] rounded-lg hover:bg-[#EEF4FA] transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <ShieldCheck className="w-4 h-4" />
                         <span>{t('exploreStakeholders', language)}</span>
@@ -773,9 +848,9 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenAuth }) => {
               <div>
                 <div className="flex flex-wrap items-end justify-between gap-3 mb-5">
                   <div>
-                    <h2 className="text-xl sm:text-2xl font-bold text-[#0F294A]">Participating State Universities</h2>
+                    <h2 className="text-xl sm:text-2xl font-bold text-[#0F294A]">Odisha State Universities</h2>
                     <p className="text-sm text-[#475569] mt-0.5">
-                      Inspect live college counts, sanctioned seat fill progress, and active programmes per university.
+                      Affiliating, unitary, and specialised universities currently on the portal. Admissions are open.
                     </p>
                   </div>
                   <button
@@ -791,91 +866,21 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenAuth }) => {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                  {state.universities.map((uni) => {
-                    const uniCols = state.colleges.filter((c) => c.universityId === uni.id);
-                    const uniCourses = state.courses.filter((c) => c.universityId === uni.id);
-                    const total = uniCourses.reduce((s, c) => s + c.totalSeats, 0);
-                    const filled = uniCourses.reduce((s, c) => s + c.filledSeats, 0);
-                    const open = Math.max(0, total - filled);
-                    const pct = total > 0 ? Math.round((filled / total) * 100) : 0;
-
-                    return (
-                      <div key={uni.id} className="rounded-lg border border-[#E2E8F0] bg-white p-5 flex flex-col justify-between space-y-4">
-                        <div className="space-y-2.5">
-                          <div className="flex items-start gap-3">
-                            <InstitutionLogo
-                              code={uni.code}
-                              color={uni.brandColor ?? '#0F294A'}
-                              kind="university"
-                              size="md"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono">
-                                <span className="font-bold text-[#C2571A]">
-                                  {uni.code} · {uni.aisheCode ?? 'AISHE'}
-                                </span>
-                                {uni.naacGrade && (
-                                  <span className="px-1.5 py-0.5 rounded bg-[#F0FDF4] text-[#15803D] border border-[#BBF7D0] font-semibold">
-                                    NAAC {uni.naacGrade}
-                                  </span>
-                                )}
-                              </div>
-                              <h3 className="text-base font-bold text-[#0F294A] mt-0.5 leading-snug">{uni.name}</h3>
-                              <div className="text-[11px] text-[#64748B]">
-                                Est. {uni.established} · {uni.city}
-                              </div>
-                            </div>
-                          </div>
-                          <div className="text-xs text-[#475569]">
-                            VC: <strong className="text-[#0F172A]">{uni.viceChancellor}</strong>
-                          </div>
-                          <div className="grid grid-cols-3 gap-2 text-[11px] font-mono tabular-nums pt-1">
-                            <div className="rounded bg-[#F8FAFC] border border-[#E2E8F0] p-1.5 text-center">
-                              <div className="font-bold text-[#0F294A]">{uni.departmentsCount ?? uniCourses.length}</div>
-                              <div className="text-[10px] text-[#64748B] font-sans">Depts</div>
-                            </div>
-                            <div className="rounded bg-[#F8FAFC] border border-[#E2E8F0] p-1.5 text-center">
-                              <div className="font-bold text-[#0F294A]">{uni.facultyCount ?? 180}</div>
-                              <div className="text-[10px] text-[#64748B] font-sans">Faculty</div>
-                            </div>
-                            <div className="rounded bg-[#F8FAFC] border border-[#E2E8F0] p-1.5 text-center">
-                              <div className="font-bold text-[#15803D]">{uniCols.length}</div>
-                              <div className="text-[10px] text-[#64748B] font-sans">Institutes</div>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="space-y-2 pt-3 border-t border-[#E2E8F0]">
-                          <div className="flex items-center justify-between text-xs font-mono tabular-nums">
-                            <span className="text-[#475569]">{uniCourses.length} Branches / Courses</span>
-                            <span className="font-semibold text-[#15803D]">{open} seats open</span>
-                          </div>
-                          <div className="h-2 w-full rounded bg-[#EEF2F6] overflow-hidden">
-                            <div className="h-full bg-[#0F294A]" style={{ width: `${pct}%` }} />
-                          </div>
-                          <div className="flex items-center justify-between text-[11px] text-[#64748B] font-mono tabular-nums">
-                            <span>{filled} filled / {total} capacity</span>
-                            <span>{pct}% occupied</span>
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setUniFilter(uni.id);
-                            setDirectoryLevel('all');
-                            setCollegePage(1);
-                            navigatePage('institutions');
-                          }}
-                          className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0F294A] border border-[#CBD5E1] rounded-md hover:bg-[#EEF4FA] cursor-pointer"
-                        >
-                          <span>View Colleges, Seats &amp; Cutoffs</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    );
-                  })}
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {state.universities.map((uni) => (
+                    <UniversityListingCard
+                      key={uni.id}
+                      uni={uni}
+                      located={locatedUniId === uni.id}
+                      onLocate={() => setLocatedUniId((current) => (current === uni.id ? null : uni.id))}
+                      onViewCourses={() => {
+                        setUniFilter(uni.id);
+                        setDirectoryLevel('all');
+                        setCollegePage(1);
+                        navigatePage('institutions');
+                      }}
+                    />
+                  ))}
                 </div>
               </div>
 
@@ -1164,87 +1169,20 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenAuth }) => {
                 </div>
 
                 {directoryViewMode === 'grid' ? (
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    {filteredUniversities.map((uni) => {
-                      const colCount = state.colleges.filter((c) => c.universityId === uni.id).length;
-                      const uniCourses = state.courses.filter((c) => c.universityId === uni.id);
-                      const cap = uniCourses.reduce((s, c) => s + c.totalSeats, 0);
-                      const openSeats = uniCourses.reduce((s, c) => s + Math.max(0, c.totalSeats - c.filledSeats), 0);
-                      const selected = uniFilter === uni.id;
-                      return (
-                        <div
-                          key={uni.id}
-                          className={`rounded-lg border p-4 transition-colors flex flex-col justify-between gap-3 ${
-                            selected ? 'border-[#0F294A] bg-[#EEF4FA]' : 'border-[#E2E8F0] bg-white hover:border-[#94A3B8]'
-                          }`}
-                        >
-                          <div className="space-y-2.5">
-                            <div className="flex items-start gap-3">
-                              <InstitutionLogo
-                                code={uni.code}
-                                color={uni.brandColor ?? '#0F294A'}
-                                kind="university"
-                                size="md"
-                              />
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono">
-                                  <span className="font-bold text-[#C2571A]">
-                                    {uni.code} · {uni.aisheCode ?? 'U-STATE'}
-                                  </span>
-                                  {uni.naacGrade && (
-                                    <span className="px-1.5 py-0.5 rounded bg-[#F0FDF4] text-[#15803D] border border-[#BBF7D0] font-semibold">
-                                      NAAC {uni.naacGrade}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-sm font-bold text-[#0F294A] mt-0.5">{uni.name}</div>
-                                <div className="text-[11px] text-[#64748B]">
-                                  {uni.universityType ?? 'State University'} · Est. {uni.established} · {uni.city}
-                                </div>
-                              </div>
-                            </div>
-
-                            <div className="text-xs text-[#475569]">
-                              Vice-Chancellor: <strong className="text-[#0F172A]">{uni.viceChancellor}</strong>
-                            </div>
-
-                            <div className="grid grid-cols-4 gap-1.5 text-center text-[11px] font-mono tabular-nums pt-1">
-                              <div className="rounded border border-[#E2E8F0] bg-[#F8FAFC] py-1">
-                                <div className="font-bold text-[#0F294A]">{colCount}</div>
-                                <div className="text-[9px] font-sans text-[#64748B]">Colleges</div>
-                              </div>
-                              <div className="rounded border border-[#E2E8F0] bg-[#F8FAFC] py-1">
-                                <div className="font-bold text-[#0F294A]">{uni.departmentsCount ?? uniCourses.length}</div>
-                                <div className="text-[9px] font-sans text-[#64748B]">Depts</div>
-                              </div>
-                              <div className="rounded border border-[#E2E8F0] bg-[#F8FAFC] py-1">
-                                <div className="font-bold text-[#0F294A]">{uni.facultyCount ?? 200}</div>
-                                <div className="text-[9px] font-sans text-[#64748B]">Faculty</div>
-                              </div>
-                              <div className="rounded border border-[#E2E8F0] bg-[#F8FAFC] py-1">
-                                <div className="font-bold text-[#15803D]">{openSeats}/{cap}</div>
-                                <div className="text-[9px] font-sans text-[#64748B]">Open/Cap</div>
-                              </div>
-                            </div>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setUniFilter(selected ? 'ALL' : uni.id);
-                              setCollegePage(1);
-                            }}
-                            className={`w-full min-h-[36px] rounded text-xs font-semibold border transition-colors cursor-pointer ${
-                              selected
-                                ? 'bg-[#0F294A] text-white border-[#0F294A]'
-                                : 'bg-white text-[#0F294A] border-[#CBD5E1] hover:bg-[#F8FAFC]'
-                            }`}
-                          >
-                            {selected ? 'Showing Colleges Under This University ✓' : 'Filter Colleges Under University'}
-                          </button>
-                        </div>
-                      );
-                    })}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {filteredUniversities.map((uni) => (
+                      <UniversityListingCard
+                        key={uni.id}
+                        uni={uni}
+                        located={locatedUniId === uni.id}
+                        onLocate={() => setLocatedUniId((current) => (current === uni.id ? null : uni.id))}
+                        onViewCourses={() => {
+                          setUniFilter(uniFilter === uni.id ? 'ALL' : uni.id);
+                          setDirectoryLevel('colleges');
+                          setCollegePage(1);
+                        }}
+                      />
+                    ))}
                   </div>
                 ) : (
                   <div className="rounded-lg border border-[#E2E8F0] bg-white overflow-x-auto">
@@ -1253,10 +1191,10 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenAuth }) => {
                         <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] font-semibold text-[#475569]">
                           <th className="py-3 px-4">University &amp; Logo</th>
                           <th className="py-3 px-4">Code / AISHE</th>
-                          <th className="py-3 px-4">NAAC / Type</th>
-                          <th className="py-3 px-4 text-right">Colleges / Depts</th>
-                          <th className="py-3 px-4 text-right">Faculty</th>
-                          <th className="py-3 px-4 text-right">Open / Capacity</th>
+                          <th className="py-3 px-4">Type</th>
+                          <th className="py-3 px-4 text-right">Colleges / Programmes</th>
+                          <th className="py-3 px-4 text-right">District</th>
+                          <th className="py-3 px-4 text-right">Admissions</th>
                           <th className="py-3 px-4 text-right">Action</th>
                         </tr>
                       </thead>
@@ -1264,8 +1202,6 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenAuth }) => {
                         {filteredUniversities.map((uni) => {
                           const colCount = state.colleges.filter((c) => c.universityId === uni.id).length;
                           const uniCourses = state.courses.filter((c) => c.universityId === uni.id);
-                          const cap = uniCourses.reduce((s, c) => s + c.totalSeats, 0);
-                          const openSeats = uniCourses.reduce((s, c) => s + Math.max(0, c.totalSeats - c.filledSeats), 0);
                           const selected = uniFilter === uni.id;
                           return (
                             <tr key={uni.id} className={selected ? 'bg-[#EEF4FA]' : 'hover:bg-[#F8FAFC]'}>
@@ -1275,27 +1211,27 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenAuth }) => {
                                   <div>
                                     <div className="font-bold text-[#0F294A]">{uni.name}</div>
                                     <div className="text-[11px] text-[#64748B]">
-                                      {uni.city} · Est. {uni.established} · VC: {uni.viceChancellor}
+                                      {uni.city} · {uni.district ?? 'Odisha'} district
                                     </div>
                                   </div>
                                 </div>
                               </td>
                               <td className="py-3 px-4 font-mono whitespace-nowrap">
                                 <div className="font-bold text-[#0F294A]">{uni.code}</div>
-                                <div className="text-[11px] text-[#64748B]">{uni.aisheCode ?? 'U-STATE'}</div>
+                                <div className="text-[11px] text-[#64748B]">On portal</div>
                               </td>
                               <td className="py-3 px-4">
-                                <div className="font-semibold text-[#15803D]">NAAC {uni.naacGrade ?? 'A'}</div>
-                                <div className="text-[11px] text-[#64748B]">{uni.universityType ?? 'State Public'}</div>
+                                <div className="font-semibold text-[#0F294A]">{uni.directoryBadge ?? uni.universityType}</div>
+                                <div className="text-[11px] text-[#64748B]">{uni.presenceNote}</div>
                               </td>
                               <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                                {colCount} Inst. · {uni.departmentsCount ?? uniCourses.length} Depts
+                                {uni.presenceLabel ?? colCount} · {uni.listedProgrammeCount ?? uniCourses.length}
                               </td>
-                              <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#0F294A]">
-                                {uni.facultyCount ?? 200}
+                              <td className="py-3 px-4 text-right font-semibold text-[#0F294A]">
+                                {uni.district ?? uni.city}
                               </td>
-                              <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                                <span className="font-bold text-[#15803D]">{openSeats}</span> / {cap}
+                              <td className="py-3 px-4 text-right font-semibold text-[#15803D] whitespace-nowrap">
+                                {uni.admissionsLabel ?? 'Open'}
                               </td>
                               <td className="py-3 px-4 text-right whitespace-nowrap">
                                 <button
